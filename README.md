@@ -114,7 +114,7 @@ Example answers for each case are in [`internal/api/testdata/feed/v1/`](internal
 
 ## Requirements
 
-- Go 1.27.4
+- Go 1.27.5
 - Docker, to run the containers and the test stage
 - PostgreSQL 16
 
