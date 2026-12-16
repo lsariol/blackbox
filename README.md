@@ -153,7 +153,7 @@ Everything is read from the environment.
 | `BLACKBOX_DATABASE_READER_URL` | | The API's connection string, as `blackbox_reader` |
 | `BLACKBOX_CLI_TOKEN` | | The CLI's API token, at least 32 characters |
 | `SHARED_BLACKBOX_VISTA_TOKEN` | | Vista's API token, at least 32 characters |
-| `SHARED_BLACKBOX_WAKE_TOKEN` | | Optional: Wake's token for the log feed, at least 32 characters. Without it, the `wake` consumer is off |
+| `SHARED_BLACKBOX_TIDE_TOKEN` | | Optional: Tide's token for the log feed, at least 32 characters. Without it, the `tide` consumer is off |
 
 The API doesn't start without each required consumer's token, nor with a token shorter than 32 characters or one shared by two consumers. Consumers are defined in `internal/api/consumers.go`.
 

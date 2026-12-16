@@ -73,13 +73,13 @@ func TestFeedAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := newFeedServer(t, nil, withWake())
+	s := newFeedServer(t, nil, withTide())
 	s.db, s.dbErr = db, nil
 
 	// A fresh database: the first read is empty and certifies everything after it.
 	page := func(path string) FeedAnswer {
 		t.Helper()
-		code, body, _ := call(t, s, path, wakeToken)
+		code, body, _ := call(t, s, path, tideToken)
 		if code != http.StatusOK {
 			t.Fatalf("%s: %d %s", path, code, body)
 		}
@@ -124,7 +124,7 @@ func TestFeedAgainstPostgres(t *testing.T) {
 		t.Errorf("empty = %+v", empty)
 	}
 
-	code, body, _ := call(t, s, "/v1/status", wakeToken)
+	code, body, _ := call(t, s, "/v1/status", tideToken)
 	st := decode[StatusAnswer](t, body)
 	if code != http.StatusOK || st.Feed == nil || st.Feed.Epoch != p.Coverage.Epoch {
 		t.Errorf("status = %d %s", code, body)

@@ -31,7 +31,7 @@ type consumer struct {
 var consumers = []consumer{
 	{Name: "cli", Key: "BLACKBOX_CLI_TOKEN", Scopes: []scope{logsRead}},
 	{Name: "vista", Key: "SHARED_BLACKBOX_VISTA_TOKEN", Scopes: []scope{logsRead}},
-	{Name: "wake", Key: "SHARED_BLACKBOX_WAKE_TOKEN", Scopes: []scope{feedRead, statusRead}, Optional: true},
+	{Name: "tide", Key: "SHARED_BLACKBOX_TIDE_TOKEN", Scopes: []scope{feedRead, statusRead}, Optional: true},
 }
 
 // minTokenLength is the shortest token the API accepts from Cove.

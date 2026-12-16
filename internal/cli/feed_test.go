@@ -41,13 +41,13 @@ func TestOptionalConsumerIsOffNotMissing(t *testing.T) {
 	c := New(Options{Consumers: func() []api.ConsumerInfo {
 		return []api.ConsumerInfo{
 			{Name: "cli", Key: "BLACKBOX_CLI_TOKEN", Scopes: []string{"logs:read"}, Token: "present"},
-			{Name: "wake", Key: "SHARED_BLACKBOX_WAKE_TOKEN", Scopes: []string{"feed:read", "status:read"}, Token: "off", Optional: true},
+			{Name: "tide", Key: "SHARED_BLACKBOX_TIDE_TOKEN", Scopes: []string{"feed:read", "status:read"}, Token: "off", Optional: true},
 		}
 	}})
 	if err := c.Exec(context.Background(), []string{"consumers"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(o.String(), "feed:read, status:read") || !strings.Contains(e.String(), `"wake" is off until SHARED_BLACKBOX_WAKE_TOKEN is set`) {
+	if !strings.Contains(o.String(), "feed:read, status:read") || !strings.Contains(e.String(), `"tide" is off until SHARED_BLACKBOX_TIDE_TOKEN is set`) {
 		t.Errorf("%s / %s", o, e)
 	}
 	if strings.Contains(e.String(), "!") {

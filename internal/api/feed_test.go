@@ -23,7 +23,7 @@ import (
 var update = flag.Bool("update", false, "rewrite the feed's fixtures in testdata/feed from what the API answers")
 
 const (
-	wakeToken = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	tideToken = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 	epoch     = "3f0c9a52-7d1e-4b8a-9c2f-5e6d7a8b9c0d"
 	oldEpoch  = "0b7e2f1c-1111-4c3a-8d2e-9f0a1b2c3d4e"
 )
@@ -107,8 +107,8 @@ func newFeedServer(t *testing.T, f *fakeFeed, env map[string]string) *Server {
 	return s
 }
 
-func withWake() map[string]string {
-	env := map[string]string{"SHARED_BLACKBOX_WAKE_TOKEN": wakeToken}
+func withTide() map[string]string {
+	env := map[string]string{"SHARED_BLACKBOX_TIDE_TOKEN": tideToken}
 	for k, v := range tokens {
 		env[k] = v
 	}
@@ -152,7 +152,7 @@ func fixture(t *testing.T, name string, status int, body string) {
 }
 
 func TestFeedFixtures(t *testing.T) {
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState(), rows: feedRows()}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState(), rows: feedRows()}, withTide())
 	cases := []struct{ name, path string }{
 		{"first-page", "/v1/log-feed?limit=2"},
 		{"next-page", "/v1/log-feed?cursor=" + cursorAt(epoch, 43)},
@@ -164,7 +164,7 @@ func TestFeedFixtures(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			code, body, h := call(t, s, c.path, wakeToken)
+			code, body, h := call(t, s, c.path, tideToken)
 			if ct := h.Get("Content-Type"); ct != "application/json" {
 				t.Errorf("content type %q", ct)
 			}
@@ -175,9 +175,9 @@ func TestFeedFixtures(t *testing.T) {
 
 func TestFeedPages(t *testing.T) {
 	f := &fakeFeed{fakeReader: &fakeReader{}, state: feedState(), rows: feedRows()}
-	s := newFeedServer(t, f, withWake())
+	s := newFeedServer(t, f, withTide())
 
-	code, body, _ := call(t, s, "/v1/log-feed?limit=2", wakeToken)
+	code, body, _ := call(t, s, "/v1/log-feed?limit=2", tideToken)
 	first := decode[FeedAnswer](t, body)
 	if code != http.StatusOK || len(first.Records) != 2 || !first.HasMore {
 		t.Fatalf("%d: %s", code, body)
@@ -192,7 +192,7 @@ func TestFeedPages(t *testing.T) {
 		t.Errorf("cursor = %+v, %v", c, err)
 	}
 
-	_, body, _ = call(t, s, "/v1/log-feed?cursor="+first.NextCursor, wakeToken)
+	_, body, _ = call(t, s, "/v1/log-feed?cursor="+first.NextCursor, tideToken)
 	second := decode[FeedAnswer](t, body)
 	if len(second.Records) != 1 || second.HasMore || second.Coverage.RetentionGapPossible {
 		t.Fatalf("second = %s", body)
@@ -206,7 +206,7 @@ func TestFeedPages(t *testing.T) {
 		t.Errorf("cursor = %+v", c)
 	}
 
-	_, body, _ = call(t, s, "/v1/log-feed?cursor="+second.NextCursor, wakeToken)
+	_, body, _ = call(t, s, "/v1/log-feed?cursor="+second.NextCursor, tideToken)
 	empty := decode[FeedAnswer](t, body)
 	if len(empty.Records) != 0 || empty.HasMore || empty.NextCursor != second.NextCursor || !strings.Contains(body, `"records":[]`) {
 		t.Errorf("an empty poll keeps its cursor and says records: []: %s", body)
@@ -244,9 +244,9 @@ func TestFeedCapsBytes(t *testing.T) {
 	}
 	st := feedState()
 	st.Committed, st.Evicted = 40, 0
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: rows}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: rows}, withTide())
 
-	_, body, _ := call(t, s, "/v1/log-feed", wakeToken)
+	_, body, _ := call(t, s, "/v1/log-feed", tideToken)
 	page := decode[FeedAnswer](t, body)
 	size := len(page.Records) - 1
 	for _, r := range page.Records {
@@ -262,15 +262,15 @@ func TestFeedCapsBytes(t *testing.T) {
 	// A record over the cap alone still comes, so the reader can't get stuck.
 	rows = []store.Row{{ID: 1, Time: now, Service: "s", Container: "c", Image: "i", Message: strings.Repeat("y", maxFeedBytes+1)}}
 	st.Committed = 1
-	s = newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: rows}, withWake())
-	_, body, _ = call(t, s, "/v1/log-feed", wakeToken)
+	s = newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: rows}, withTide())
+	_, body, _ = call(t, s, "/v1/log-feed", tideToken)
 	if page := decode[FeedAnswer](t, body); len(page.Records) != 1 || page.HasMore {
 		t.Errorf("records %d, more %v", len(page.Records), page.HasMore)
 	}
 }
 
 func TestFeedRefusesBadRequests(t *testing.T) {
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState()}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState()}, withTide())
 	cases := map[string]string{
 		"/v1/log-feed?limit=0":                                     "invalid_request",
 		"/v1/log-feed?limit=abc":                                   "invalid_request",
@@ -285,7 +285,7 @@ func TestFeedRefusesBadRequests(t *testing.T) {
 		"/v1/log-feed?cursor=" + b64("f2:"+epoch+":7"):             "invalid_cursor",
 	}
 	for path, want := range cases {
-		code, body, _ := call(t, s, path, wakeToken)
+		code, body, _ := call(t, s, path, tideToken)
 		if code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", path, code, body)
 			continue
@@ -301,12 +301,12 @@ func b64(s string) string {
 }
 
 func TestFeedConflicts(t *testing.T) {
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState()}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState()}, withTide())
 	for path, want := range map[string]string{
 		"/v1/log-feed?cursor=" + cursorAt(oldEpoch, 3): store.ConflictEpoch,
 		"/v1/log-feed?cursor=" + cursorAt(epoch, 900):  store.ConflictAhead,
 	} {
-		code, body, _ := call(t, s, path, wakeToken)
+		code, body, _ := call(t, s, path, tideToken)
 		e := decode[FeedError](t, body)
 		if code != http.StatusConflict || e.Code != want || e.Epoch == nil || *e.Epoch != epoch || e.Error == "" {
 			t.Errorf("%s: %d %s", path, code, body)
@@ -318,9 +318,9 @@ func TestFeedConflicts(t *testing.T) {
 func TestFeedRestorePending(t *testing.T) {
 	st := feedState()
 	st.Restored = true
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: feedRows()}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: feedRows()}, withTide())
 	for _, path := range []string{"/v1/log-feed", "/v1/log-feed?cursor=" + cursorAt(epoch, 45)} {
-		code, body, h := call(t, s, path, wakeToken)
+		code, body, h := call(t, s, path, tideToken)
 		e := decode[FeedError](t, body)
 		if code != http.StatusServiceUnavailable || e.Code != store.ConflictRestored || e.Epoch != nil || h.Get("Retry-After") != restoreRetry {
 			t.Errorf("%s: %d %s %v", path, code, body, h)
@@ -330,32 +330,32 @@ func TestFeedRestorePending(t *testing.T) {
 }
 
 func TestFeedDatabaseProblems(t *testing.T) {
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{err: errors.New("database: down")}, state: feedState()}, withWake())
-	if code, _, _ := call(t, s, "/v1/log-feed", wakeToken); code != http.StatusServiceUnavailable {
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{err: errors.New("database: down")}, state: feedState()}, withTide())
+	if code, _, _ := call(t, s, "/v1/log-feed", tideToken); code != http.StatusServiceUnavailable {
 		t.Errorf("down: %d", code)
 	}
-	s = newFeedServer(t, nil, withWake())
-	if code, _, _ := call(t, s, "/v1/log-feed", wakeToken); code != http.StatusServiceUnavailable {
+	s = newFeedServer(t, nil, withTide())
+	if code, _, _ := call(t, s, "/v1/log-feed", tideToken); code != http.StatusServiceUnavailable {
 		t.Errorf("not connected: %d", code)
 	}
 }
 
 func TestScopes(t *testing.T) {
-	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState(), rows: feedRows()}, withWake())
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState(), rows: feedRows()}, withTide())
 	cases := []struct {
 		path string
 		want map[string]int // token → status
 	}{
-		{"/v1/log-feed", map[string]int{token: 403, vistaToken: 403, wakeToken: 200}},
-		{"/v1/status", map[string]int{token: 200, vistaToken: 200, wakeToken: 200}},
-		{"/v1/gaps", map[string]int{token: 200, vistaToken: 200, wakeToken: 200}},
-		{"/v1/logs", map[string]int{token: 200, vistaToken: 200, wakeToken: 403}},
-		{"/v1/logs/1", map[string]int{wakeToken: 403}},
-		{"/v1/logs/1/context", map[string]int{wakeToken: 403}},
-		{"/v1/sources", map[string]int{wakeToken: 403}},
-		{"/v1/migrations", map[string]int{wakeToken: 403}},
-		{"/v1/stats/errors", map[string]int{wakeToken: 403}},
-		{"/v1/stats/errors/groups", map[string]int{wakeToken: 403}},
+		{"/v1/log-feed", map[string]int{token: 403, vistaToken: 403, tideToken: 200}},
+		{"/v1/status", map[string]int{token: 200, vistaToken: 200, tideToken: 200}},
+		{"/v1/gaps", map[string]int{token: 200, vistaToken: 200, tideToken: 200}},
+		{"/v1/logs", map[string]int{token: 200, vistaToken: 200, tideToken: 403}},
+		{"/v1/logs/1", map[string]int{tideToken: 403}},
+		{"/v1/logs/1/context", map[string]int{tideToken: 403}},
+		{"/v1/sources", map[string]int{tideToken: 403}},
+		{"/v1/migrations", map[string]int{tideToken: 403}},
+		{"/v1/stats/errors", map[string]int{tideToken: 403}},
+		{"/v1/stats/errors/groups", map[string]int{tideToken: 403}},
 	}
 	for _, c := range cases {
 		for tok, want := range c.want {
@@ -364,7 +364,7 @@ func TestScopes(t *testing.T) {
 			}
 		}
 	}
-	_, body, _ := call(t, s, "/v1/logs", wakeToken)
+	_, body, _ := call(t, s, "/v1/logs", tideToken)
 	if !strings.Contains(body, "logs:read") {
 		t.Errorf("403 should name the scope: %s", body)
 	}
@@ -374,18 +374,18 @@ func TestScopes(t *testing.T) {
 	}
 }
 
-func TestWakeTokenIsOptional(t *testing.T) {
+func TestTideTokenIsOptional(t *testing.T) {
 	// Without it the API starts as before, and the token is simply unknown.
 	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: feedState()}, tokens)
-	if code, _, _ := call(t, s, "/v1/log-feed", wakeToken); code != http.StatusUnauthorized {
-		t.Errorf("unset wake token: %d", code)
+	if code, _, _ := call(t, s, "/v1/log-feed", tideToken); code != http.StatusUnauthorized {
+		t.Errorf("unset tide token: %d", code)
 	}
 	if code, _, _ := call(t, s, "/v1/logs", token); code != http.StatusOK {
 		t.Errorf("the CLI must keep working: %d", code)
 	}
 	for _, c := range Consumers(func(k string) string { return tokens[k] }) {
-		if c.Name == "wake" && (c.Token != "off" || !c.Optional) {
-			t.Errorf("wake = %+v", c)
+		if c.Name == "tide" && (c.Token != "off" || !c.Optional) {
+			t.Errorf("tide = %+v", c)
 		}
 	}
 
@@ -397,8 +397,8 @@ func TestWakeTokenIsOptional(t *testing.T) {
 		"just too short": strings.Repeat("z", minTokenLength-1),
 	}
 	for name, value := range bad {
-		env := withWake()
-		env["SHARED_BLACKBOX_WAKE_TOKEN"] = value
+		env := withTide()
+		env["SHARED_BLACKBOX_TIDE_TOKEN"] = value
 		_, err := New(Options{Getenv: func(k string) string { return env[k] }})
 		if strings.TrimSpace(value) == "" {
 			if err != nil {
@@ -406,7 +406,7 @@ func TestWakeTokenIsOptional(t *testing.T) {
 			}
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), "SHARED_BLACKBOX_WAKE_TOKEN") {
+		if err == nil || !strings.Contains(err.Error(), "SHARED_BLACKBOX_TIDE_TOKEN") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
