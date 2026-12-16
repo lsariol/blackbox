@@ -104,11 +104,11 @@ Each consumer's token carries scopes. `logs:read` reads everything except the fe
 }
 ```
 
-- **Records** have the same fields as a search's, plus `attrs_dropped`. That field is `true` when Postgres refused the line's fields, so the line was stored without them. Records come in the order they were saved, which isn't the order of `ts`: a container's backlog read late has older times than lines saved before it. Apply any cut-off by time yourself. Never use `ts` or `id` as your position: only the cursor.
+- **Records** have the same fields as a search's, plus `attrs_dropped`. That field is `true` when Postgres refused the line's fields, so the line was stored without them. Only the lines whose fields were refused lose them; the other lines saved with them keep theirs. Records come in the order they were saved, which isn't the order of `ts`: a container's backlog read late has older times than lines saved before it. Apply any cut-off by time yourself. Never use `ts` or `id` as your position: only the cursor.
 - **`next_cursor`** is opaque. It's returned on every page, empty ones too. `has_more: true` means ask again at once. `false` means you've caught up, so poll again later with the same cursor.
 - **Order.** Every insert waits its turn for a lock that the database takes before it hands out any id, and keeps it until the insert commits. So a line committed later never gets a lower position. A position skipped because its transaction rolled back is not a loss.
 - **Coverage** describes the records between the cursor you sent and `next_cursor`. `complete_within_retention` means you got every line Blackbox saved in that stretch. `retention_gap_possible` means retention (30 days, 1 GB) deleted at least one line after your cursor before you read it. The page still brings every line that's left, and `retention_gap_possible` is `true`. A first read without a cursor also says this, since Blackbox can't vouch for what was deleted before you started. Lines Blackbox never received are listed by `GET /v1/gaps`, as for any consumer.
-- **Errors.** `400` with `"code": "invalid_request"` for a bad `limit` or an unknown parameter, or `"invalid_cursor"` for a cursor the feed didn't give out. `409` with `"code": "epoch_mismatch"` means the feed started a new epoch, after its database was restored: start again without a cursor, and expect lines you've already processed to come again. `409` with `"code": "cursor_ahead"` means the database went back in time without a new epoch: keep your cursor and retry until the operator starts one. Both `409` answers carry the current `epoch`.
+- **Errors.** `400` with `"code": "invalid_request"` for a bad `limit` or an unknown parameter, or `"invalid_cursor"` for a cursor the feed didn't give out. `409` with `"code": "epoch_mismatch"` means the feed started a new epoch, after its database was restored: start again without a cursor, and expect lines you've already processed to come again. `409` with `"code": "cursor_ahead"` means the database went back in time without a new epoch: keep your cursor and retry until the operator starts one. Both `409` answers carry the current `epoch`. `503` with `"code": "restore_pending"` and a `Retry-After` header means the database was just restored from a backup and the feed hasn't started its new epoch yet. It answers every request this way, with or without a cursor, until the collector saves its next line, usually within seconds. Keep your cursor and retry: you'll then get `epoch_mismatch`.
 
 Example answers for each case are in [`internal/api/testdata/feed/v1/`](internal/api/testdata/feed/v1/), checked by the tests. The cursor's `f1` prefix and the path's `/v1/` are the contract's version.
 
@@ -170,11 +170,13 @@ In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` first, or `docker exec … /bla
 
 `docker-compose.yml` is written for [Lighthouse](https://github.com/lsariol/lighthouse), which deploys each version tag. It expects an external Docker network named `spark` and reads its secrets from the environment. `blackbox-proxy` mounts the Docker socket and runs as root to read it; the other two containers run as user 10001. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-**After restoring the database from a backup**, start a new feed epoch before the collector starts, so no consumer keeps a position from before the restore. Run this in `psql` as `blackbox_migrator`:
+**Every restore of the database from a backup ends with a new feed epoch.** Positions handed out before the restore point at different lines afterwards, since the restored database hands their ids out again. Before starting the collector, run this in `psql` as `blackbox_migrator`:
 
 ```sql
 SELECT blackbox.rotate_feed_epoch();
 ```
+
+Blackbox also notices a restored dump by itself. The feed's state records the server and database it was written in, so after a restore into a new server or a new database the feed answers `restore_pending`, and the collector's next save starts a new epoch. It can't notice a copy of Postgres's data folder put back in place, so the step above is still required. Restarting Postgres or Blackbox never starts a new epoch.
 
 Do the same after anything else that bypasses the database's triggers on `blackbox.records`: disabling them, loading rows with `session_replication_role = replica`, or resetting its id sequence. Running an older Blackbox version on the new schema needs nothing, because the database's triggers keep the feed's order for it too.
 
