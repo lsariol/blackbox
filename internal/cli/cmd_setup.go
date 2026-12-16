@@ -21,7 +21,9 @@ func (c *CLI) consumers(ctx context.Context, args []string) error {
 	table(rows)
 	info(fmt.Sprintf("%d %s", len(list), plural(len(list), "consumer", "consumers")))
 	for _, k := range list {
-		if k.Token != "present" {
+		if k.Token == "off" {
+			info(fmt.Sprintf("%q is off until %s is set: in Cove, \"generate %s 64\", then redeploy Blackbox.", k.Name, k.Key, k.Key))
+		} else if k.Token != "present" {
 			warn(fmt.Sprintf("%q's token is %s: in Cove, \"generate %s 64\", then redeploy Blackbox.", k.Name, k.Token, k.Key))
 		}
 	}

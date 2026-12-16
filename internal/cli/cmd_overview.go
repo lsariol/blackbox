@@ -38,14 +38,21 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	if st.Gaps24h > 0 {
 		gaps = fmt.Sprintf("%d in the last 24 h: see \"gaps\"", st.Gaps24h)
 	}
-	fields([][2]string{
+	lines := [][2]string{
 		{"Collector", collectorLine(st)},
 		{"Streams", fmt.Sprintf("%d open, %d stopped %s read", st.StreamsOpen, st.StreamsRead, plural(st.StreamsRead, "container", "containers"))},
 		{"Lag", lag},
 		{"Storage", storage},
 		{"Redacted", fmt.Sprintf("%d %s in the last 24 h", st.Redacted24h, plural64(st.Redacted24h, "line", "lines"))},
-		{"Gaps", gaps},
-	})
+	}
+	if st.AttrsDropped24h > 0 {
+		lines = append(lines, [2]string{"Fields lost", fmt.Sprintf("%d %s in the last 24 h saved without the fields Postgres refused", st.AttrsDropped24h, plural64(st.AttrsDropped24h, "line", "lines"))})
+	}
+	lines = append(lines, [2]string{"Gaps", gaps})
+	if st.Feed != nil {
+		lines = append(lines, [2]string{"Feed", fmt.Sprintf("epoch %s, since %s", st.Feed.Epoch, formatTime(st.Feed.EpochStartedAt))})
+	}
+	fields(lines)
 	if len(st.Attention) > 0 {
 		warn("Needs attention: " + strings.Join(st.Attention, "; ") + ".")
 		return errReported

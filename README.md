@@ -10,7 +10,8 @@ Blackbox is a self-hosted log store for a Docker server: it collects every conta
 - **Search.** Find lines by time, project, service, container, version, level, stream, text or field, and read the lines around any line, for a stack trace after a panic.
 - **Repeated errors.** Error and warning lines are counted per project per hour or day, and grouped by fingerprint: the message with its ids and numbers taken out, so the same problem counts once however often it repeats.
 - **It says what it missed.** Lines that were lost, or may have been, are recorded as gaps: a container removed before it was read to the end, the collector not running, or a Docker log damaged, for example by a power cut.
-- **Read-only, with one token per consumer.** The API only reads, and each program that uses it has its own bearer token.
+- **A feed for other services.** `/v1/log-feed` hands every stored line to a consuming service once, in the order lines were saved, and says when lines it hadn't read yet were deleted by retention first.
+- **Read-only, with one token per consumer.** The API only reads, and each program that uses it has its own bearer token and scopes.
 
 [blackboxlog](https://github.com/lsariol/blackboxlog) is a Go package for logs Blackbox reads well. Using it is optional: every container is collected either way.
 
@@ -67,12 +68,49 @@ docker exec blackbox-api /blackbox search --level error --since 6h
 | `GET /v1/logs` | A search, newest or oldest first, a page at a time |
 | `GET /v1/logs/{id}` | One line with its fields and where it came from |
 | `GET /v1/logs/{id}/context` | The lines around a line in the same container |
+| `GET /v1/log-feed` | Every line once, in the order lines were saved, a page at a time (below) |
 | `GET /v1/sources` | The projects, services and versions with logs |
 | `GET /v1/gaps` | Known and possible loss in a time range |
 | `GET /v1/status` | Collection health |
 | `GET /v1/migrations` | The database migrations and when each was applied |
 | `GET /v1/stats/errors` | Error and warning lines per project, per hour or day |
 | `GET /v1/stats/errors/groups` | Repeated lines grouped by fingerprint, most first |
+
+Each consumer's token carries scopes. `logs:read` reads everything except the feed. `feed:read` reads the feed. `status:read` reads only `/v1/status` and `/v1/gaps`. A token without the scope an endpoint needs gets `403`.
+
+### The log feed
+
+`GET /v1/log-feed?cursor=<cursor>&limit=<n>` is for a service that processes every line Blackbox stores, such as an analytics job. It needs `feed:read`. Leave `cursor` out for the first request, which starts at the oldest line Blackbox still has. After that, pass the previous answer's `next_cursor` exactly as it came, and store it in the same transaction as what you did with the page. `limit` is 1 to 1,000, and 1,000 by default. A page also stops before its records pass 4 MiB of JSON, but always holds at least one record.
+
+```json
+{
+  "records": [
+    {
+      "id": 41, "ts": "2026-12-01T09:30:00.123456Z", "project": "web", "service": "site",
+      "container": "web-site", "image": "example/site:1.4.0", "version": "v1.4.0",
+      "stream": "stdout", "level": "info", "message": "request handled",
+      "attrs": { "ip": "192.0.2.10", "path": "/docs", "status": 200, "dur_ms": 12.5 },
+      "truncated": false, "redacted": false, "attrs_dropped": false
+    }
+  ],
+  "next_cursor": "ZjE6M2YwYzlhNTItN2QxZS00YjhhLTljMmYtNWU2ZDdhOGI5YzBkOjQz",
+  "has_more": true,
+  "coverage": {
+    "state": "complete_within_retention",
+    "epoch": "3f0c9a52-7d1e-4b8a-9c2f-5e6d7a8b9c0d",
+    "retention_gap_possible": false,
+    "oldest_available_ts": "2026-11-16T00:00:01Z"
+  }
+}
+```
+
+- **Records** have the same fields as a search's, plus `attrs_dropped`. That field is `true` when Postgres refused the line's fields, so the line was stored without them. Records come in the order they were saved, which isn't the order of `ts`: a container's backlog read late has older times than lines saved before it. Apply any cut-off by time yourself. Never use `ts` or `id` as your position: only the cursor.
+- **`next_cursor`** is opaque. It's returned on every page, empty ones too. `has_more: true` means ask again at once. `false` means you've caught up, so poll again later with the same cursor.
+- **Order.** Every insert waits its turn for a lock that the database takes before it hands out any id, and keeps it until the insert commits. So a line committed later never gets a lower position. A position skipped because its transaction rolled back is not a loss.
+- **Coverage** describes the records between the cursor you sent and `next_cursor`. `complete_within_retention` means you got every line Blackbox saved in that stretch. `retention_gap_possible` means retention (30 days, 1 GB) deleted at least one line after your cursor before you read it. The page still brings every line that's left, and `retention_gap_possible` is `true`. A first read without a cursor also says this, since Blackbox can't vouch for what was deleted before you started. Lines Blackbox never received are listed by `GET /v1/gaps`, as for any consumer.
+- **Errors.** `400` with `"code": "invalid_request"` for a bad `limit` or an unknown parameter, or `"invalid_cursor"` for a cursor the feed didn't give out. `409` with `"code": "epoch_mismatch"` means the feed started a new epoch, after its database was restored: start again without a cursor, and expect lines you've already processed to come again. `409` with `"code": "cursor_ahead"` means the database went back in time without a new epoch: keep your cursor and retry until the operator starts one. Both `409` answers carry the current `epoch`.
+
+Example answers for each case are in [`internal/api/testdata/feed/v1/`](internal/api/testdata/feed/v1/), checked by the tests. The cursor's `f1` prefix and the path's `/v1/` are the contract's version.
 
 ## Requirements
 
@@ -113,8 +151,9 @@ Everything is read from the environment.
 | `BLACKBOX_DATABASE_READER_URL` | | The API's connection string, as `blackbox_reader` |
 | `BLACKBOX_CLI_TOKEN` | | The CLI's API token, at least 32 characters |
 | `SHARED_BLACKBOX_VISTA_TOKEN` | | Vista's API token, at least 32 characters |
+| `SHARED_BLACKBOX_WAKE_TOKEN` | | Optional: Wake's token for the log feed, at least 32 characters. Without it, the `wake` consumer is off |
 
-The API doesn't start without every consumer's token. Consumers are defined in `internal/api/consumers.go`.
+The API doesn't start without each required consumer's token, nor with a token shorter than 32 characters or one shared by two consumers. Consumers are defined in `internal/api/consumers.go`.
 
 ## Development
 
@@ -130,6 +169,14 @@ In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` first, or `docker exec … /bla
 ## Deployment
 
 `docker-compose.yml` is written for [Lighthouse](https://github.com/lsariol/lighthouse), which deploys each version tag. It expects an external Docker network named `spark` and reads its secrets from the environment. `blackbox-proxy` mounts the Docker socket and runs as root to read it; the other two containers run as user 10001. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+**After restoring the database from a backup**, start a new feed epoch before the collector starts, so no consumer keeps a position from before the restore. Run this in `psql` as `blackbox_migrator`:
+
+```sql
+SELECT blackbox.rotate_feed_epoch();
+```
+
+Do the same after anything else that bypasses the database's triggers on `blackbox.records`: disabling them, loading rows with `session_replication_role = replica`, or resetting its id sequence. Running an older Blackbox version on the new schema needs nothing, because the database's triggers keep the feed's order for it too.
 
 ## License
 

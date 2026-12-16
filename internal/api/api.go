@@ -55,6 +55,7 @@ const (
 // Reader is the database, as the API reads it (blackbox_reader).
 type Reader interface {
 	Search(ctx context.Context, q store.Query) (store.Result, error)
+	Feed(ctx context.Context, req store.FeedRequest, take func(store.Row) bool) (store.FeedPage, error)
 	Record(ctx context.Context, id int64) (store.Row, error)
 	Context(ctx context.Context, id int64, before, after int) ([]store.Row, error)
 	Sources(ctx context.Context) ([]store.Source, error)
@@ -106,17 +107,19 @@ func New(opts Options) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET /v1/logs", s.require(logsRead, s.logs))
-	mux.HandleFunc("GET /v1/logs/{id}", s.require(logsRead, s.record))
-	mux.HandleFunc("GET /v1/logs/{id}/context", s.require(logsRead, s.context))
-	mux.HandleFunc("GET /v1/sources", s.require(logsRead, s.sources))
-	mux.HandleFunc("GET /v1/gaps", s.require(logsRead, s.gaps))
-	mux.HandleFunc("GET /v1/status", s.require(logsRead, s.status))
-	mux.HandleFunc("GET /v1/migrations", s.require(logsRead, s.migrations))
-	mux.HandleFunc("GET /v1/stats/errors", s.require(logsRead, s.errorCounts))
-	mux.HandleFunc("GET /v1/stats/errors/groups", s.require(logsRead, s.errorGroups))
+	logs, health, feed := []scope{logsRead}, []scope{logsRead, statusRead}, []scope{feedRead}
+	mux.HandleFunc("GET /v1/logs", s.require(logs, s.logs))
+	mux.HandleFunc("GET /v1/logs/{id}", s.require(logs, s.record))
+	mux.HandleFunc("GET /v1/logs/{id}/context", s.require(logs, s.context))
+	mux.HandleFunc("GET /v1/log-feed", s.require(feed, s.feed))
+	mux.HandleFunc("GET /v1/sources", s.require(logs, s.sources))
+	mux.HandleFunc("GET /v1/gaps", s.require(health, s.gaps))
+	mux.HandleFunc("GET /v1/status", s.require(health, s.status))
+	mux.HandleFunc("GET /v1/migrations", s.require(logs, s.migrations))
+	mux.HandleFunc("GET /v1/stats/errors", s.require(logs, s.errorCounts))
+	mux.HandleFunc("GET /v1/stats/errors/groups", s.require(logs, s.errorGroups))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "no such endpoint: the API serves /healthz and /v1/logs, /v1/sources, /v1/gaps, /v1/status, /v1/migrations, /v1/stats/errors, /v1/stats/errors/groups")
+		writeError(w, http.StatusNotFound, "no such endpoint: the API serves /healthz and /v1/logs, /v1/log-feed, /v1/sources, /v1/gaps, /v1/status, /v1/migrations, /v1/stats/errors, /v1/stats/errors/groups")
 	})
 	return http.TimeoutHandler(securityHeaders(mux), requestTimeout, `{"error":"the request took too long"}`)
 }
@@ -205,8 +208,8 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.opts.Version})
 }
 
-// require lets a request through only with a token whose consumer has scope.
-func (s *Server) require(sc scope, next http.HandlerFunc) http.HandlerFunc {
+// require lets a request through only with a token whose consumer has one of the scopes.
+func (s *Server) require(scopes []scope, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearer(r.Header.Get("Authorization"))
 		if !ok {
@@ -221,9 +224,14 @@ func (s *Server) require(sc scope, next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unknown token")
 			return
 		}
-		if !c.may(sc) {
-			s.refused.note(s.opts.Log, s.opts.Now(), fmt.Sprintf("%s's token, which doesn't have %s", c.Name, sc), r)
-			writeError(w, http.StatusForbidden, fmt.Sprintf("this token doesn't have %s", sc))
+		if !c.may(scopes...) {
+			names := make([]string, len(scopes))
+			for i, sc := range scopes {
+				names[i] = string(sc)
+			}
+			need := strings.Join(names, " or ")
+			s.refused.note(s.opts.Log, s.opts.Now(), fmt.Sprintf("%s's token, which doesn't have %s", c.Name, need), r)
+			writeError(w, http.StatusForbidden, fmt.Sprintf("this token doesn't have %s", need))
 			return
 		}
 		next(w, r)
@@ -267,7 +275,10 @@ func (s *Server) withDB(w http.ResponseWriter, r *http.Request, fn func(ctx cont
 	ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 	defer cancel()
 	answer, err := fn(ctx, db)
+	var conflict *store.FeedConflict
 	switch {
+	case errors.As(err, &conflict):
+		writeJSON(w, http.StatusConflict, feedConflictAnswer(conflict))
 	case errors.Is(err, store.ErrNoRecord):
 		writeError(w, http.StatusNotFound, "no such record: it may have aged out")
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -529,7 +540,11 @@ func buildStatus(st store.Status, now time.Time) StatusAnswer {
 		LastReadAt: st.LastReadAt, LastSavedAt: st.LastPersistedAt,
 		StreamsOpen: st.StreamsOpen, StreamsRefused: st.StreamsRefused, StreamsRead: st.Drained,
 		LagSeconds: st.LagSeconds, StoredBytes: st.StoredBytes, MaxBytes: store.MaxBytes, Oldest: st.Oldest,
-		Redacted24h: st.Redacted24h, Gaps24h: st.Gaps24h, Attention: []string{},
+		Redacted24h: st.Redacted24h, AttrsDropped24h: st.AttrsDropped24h, Gaps24h: st.Gaps24h, Attention: []string{},
+	}
+	if st.Feed.Epoch != "" {
+		answer.Feed = &FeedStatus{Epoch: st.Feed.Epoch, EpochStartedAt: st.Feed.EpochStartedAt,
+			AttrsDroppedRecords: st.Feed.AttrsDropped, AttrsDroppedAt: st.Feed.AttrsDroppedAt}
 	}
 	attention := func(format string, args ...any) {
 		answer.Attention = append(answer.Attention, fmt.Sprintf(format, args...))

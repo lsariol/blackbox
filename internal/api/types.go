@@ -82,6 +82,17 @@ type StatusAnswer struct {
 	Redacted24h    int64      `json:"redacted_24h"` // lines with something hidden
 	Gaps24h        int64      `json:"gaps_24h"`
 	Attention      []string   `json:"attention"`
+
+	AttrsDropped24h int64       `json:"attrs_dropped_24h"` // lines saved without the fields Postgres refused
+	Feed            *FeedStatus `json:"feed"`              // null before the feed's migration
+}
+
+// FeedStatus is the log feed's epoch and what it has lost of records' fields.
+type FeedStatus struct {
+	Epoch               string     `json:"epoch"`
+	EpochStartedAt      time.Time  `json:"epoch_started_at"`
+	AttrsDroppedRecords int64      `json:"attrs_dropped_records"` // in this epoch
+	AttrsDroppedAt      *time.Time `json:"attrs_dropped_at"`      // the latest, or null
 }
 
 // ErrorCountsAnswer is warn and error lines per project, per UTC hour or day (empty ones left out) and in all.
