@@ -17,6 +17,8 @@ type FeedState struct {
 	Evicted        int64 // the highest record id deleted in this epoch, or a conservative stand-in
 	AttrsDropped   int64 // records saved without their fields in this epoch
 	AttrsDroppedAt *time.Time
+	Refused        int64 // records not stored at all in this epoch, each a record_refused gap
+	RefusedAt      *time.Time
 	Oldest         *time.Time // the oldest retained record's time; nil when there are none
 	Restored       bool       // written in another database: a restored dump, until the next insert starts a new epoch
 }
@@ -63,10 +65,10 @@ func (s *Store) Feed(ctx context.Context, req FeedRequest, take func(Row) bool) 
 	var st FeedState
 	err = tx.QueryRow(ctx, `
 		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater,
-		       attrs_dropped_records, attrs_dropped_at, (SELECT MIN(ts) FROM blackbox.records),
-		       database_identity <> blackbox.feed_identity()
+		       attrs_dropped_records, attrs_dropped_at, records_refused, records_refused_at,
+		       (SELECT MIN(ts) FROM blackbox.records), database_identity <> blackbox.feed_identity()
 		  FROM blackbox.feed_state`).Scan(&st.Epoch, &st.EpochStartedAt, &st.Committed, &st.Evicted,
-		&st.AttrsDropped, &st.AttrsDroppedAt, &st.Oldest, &st.Restored)
+		&st.AttrsDropped, &st.AttrsDroppedAt, &st.Refused, &st.RefusedAt, &st.Oldest, &st.Restored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FeedPage{}, errors.New("database: the feed has no state row: blackbox-collector's migrations make it; check its log")
 	}
@@ -75,6 +77,7 @@ func (s *Store) Feed(ctx context.Context, req FeedRequest, take func(Row) bool) 
 	}
 	st.EpochStartedAt = st.EpochStartedAt.UTC()
 	st.AttrsDroppedAt = utcPtr(st.AttrsDroppedAt)
+	st.RefusedAt = utcPtr(st.RefusedAt)
 	st.Oldest = utcPtr(st.Oldest)
 
 	switch {

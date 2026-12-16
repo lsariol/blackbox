@@ -163,7 +163,7 @@ func commandTable() []command {
 			synopsis: "[--since 7d]",
 			summary:  "Known and possible loss",
 			usages: []usage{
-				{"gaps", "List stretches where lines were lost or may have been: a container removed before it was read (container_removed), the collector not running (collector_down), or a Docker log damaged, for example by a power cut (log_damaged)."},
+				{"gaps", "List stretches where lines were lost or may have been: a container removed before it was read (container_removed), the collector not running (collector_down), a Docker log damaged, for example by a power cut (log_damaged), or a line Postgres refused to store (record_refused)."},
 			},
 			flags: []flag{{"--since 7d", "How far back: 6h, 30d. 7d unless given."}},
 			run:   (*CLI).gaps,

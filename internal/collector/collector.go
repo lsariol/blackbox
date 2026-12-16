@@ -39,6 +39,9 @@ const (
 	// minGap is the shortest stretch worth recording for a damaged log.
 	minGap = time.Second
 
+	// refusedWarnEvery is the least time between warnings about lines Postgres refused.
+	refusedWarnEvery = time.Minute
+
 	// orderSlack allows for stdout and stderr lines stamped slightly out of order.
 	orderSlack = int64(time.Millisecond)
 )
@@ -78,7 +81,7 @@ type Store interface {
 	Tracked(ctx context.Context) ([]store.Tracked, error)
 	Register(ctx context.Context, c containers.Container, checkpoint int64, now time.Time) (store.Tracked, error)
 	Save(ctx context.Context, b store.Batch, now time.Time) error
-	SaveWithoutBadFields(ctx context.Context, b store.Batch, now time.Time) (dropped int, err error)
+	SaveIsolated(ctx context.Context, b store.Batch, now time.Time) (store.SaveReport, error)
 	SetDrained(ctx context.Context, id int32, at, started *time.Time) error
 	SetRemoved(ctx context.Context, id int32, at time.Time) error
 	SetDamaged(ctx context.Context, id int32, gap store.Gap) error
@@ -118,6 +121,10 @@ type Collector struct {
 	lag          float64
 	dbErr        string
 	dockerErr    string
+
+	refusedUnwarned int // lines refused since the last warning
+	refusedErr      error
+	refusedWarnedAt time.Time
 }
 
 // container is one container being followed.
@@ -395,9 +402,13 @@ func (c *Collector) flush(ctx context.Context) {
 		// Finding the refused lines takes several round trips, so it gets its own time.
 		isolateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*callTimeout)
 		defer cancel()
-		dropped, isolateErr := c.db.SaveWithoutBadFields(isolateCtx, c.pending, now)
-		if isolateErr == nil {
-			c.opts.Log.Warn("Postgres refused some lines' fields: saved those lines without them", "lines", dropped, "err", err)
+		rep, isolateErr := c.db.SaveIsolated(isolateCtx, c.pending, now)
+		if isolateErr == nil && rep.FieldsDropped > 0 {
+			c.opts.Log.Warn("Postgres refused some lines' fields: saved those lines without them", "lines", rep.FieldsDropped, "err", err)
+		}
+		if isolateErr == nil && rep.Refused > 0 {
+			c.refusedUnwarned, c.refusedErr = c.refusedUnwarned+rep.Refused, err
+			c.warnRefused(now)
 		}
 		err = isolateErr
 	}
@@ -418,6 +429,15 @@ func (c *Collector) flush(ctx context.Context) {
 		}
 	}
 	c.pending, c.pendingBytes = store.Batch{}, 0
+}
+
+// warnRefused reports lines left out as record_refused gaps, at most once a minute; the gaps are the durable record.
+func (c *Collector) warnRefused(now time.Time) {
+	if c.refusedUnwarned == 0 || now.Sub(c.refusedWarnedAt) < refusedWarnEvery {
+		return
+	}
+	c.opts.Log.Warn("Postgres refused lines even without their fields: not stored, recorded as gaps", "lines", c.refusedUnwarned, "err", c.refusedErr)
+	c.refusedUnwarned, c.refusedErr, c.refusedWarnedAt = 0, nil, now
 }
 
 // pause closes every stream until the retry time has passed.
@@ -719,6 +739,7 @@ func (c *Collector) checkStuck(ctx context.Context) {
 func (c *Collector) report(ctx context.Context) {
 	c.beat()
 	now := c.opts.Now()
+	c.warnRefused(now)
 	st := store.CollectorStatus{
 		HeartbeatAt: now, Version: c.opts.Version, LastReadAt: c.lastRead, LastPersistedAt: c.lastSaved,
 		LagSeconds: c.lag, LastError: cmp.Or(c.dbErr, c.dockerErr),

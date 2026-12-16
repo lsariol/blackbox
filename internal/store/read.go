@@ -316,6 +316,7 @@ type Status struct {
 	Oldest          *time.Time
 	Redacted24h     int64
 	AttrsDropped24h int64 // lines saved without their fields
+	Refused24h      int64 // lines not stored because Postgres refused them
 	Gaps24h         int64
 	Problems        []StreamProblem
 	Feed            FeedState // without Oldest
@@ -342,21 +343,23 @@ func (s *Store) ReadStatus(ctx context.Context, now time.Time) (Status, error) {
 		       (SELECT COUNT(*) FROM blackbox.records WHERE redacted AND ts >= $1),
 		       (SELECT COUNT(*) FROM blackbox.records WHERE attrs_dropped AND ts >= $1),
 		       (SELECT COUNT(*) FROM blackbox.gaps WHERE noted_at >= $1),
+		       (SELECT COUNT(*) FROM blackbox.gaps WHERE noted_at >= $1 AND kind = 'record_refused'),
 		       (SELECT COUNT(*) FROM blackbox.containers WHERE removed_at IS NULL AND drained_at IS NOT NULL)`, day,
-	).Scan(&st.Oldest, &st.Redacted24h, &st.AttrsDropped24h, &st.Gaps24h, &st.Drained)
+	).Scan(&st.Oldest, &st.Redacted24h, &st.AttrsDropped24h, &st.Gaps24h, &st.Refused24h, &st.Drained)
 	if err != nil {
 		return Status{}, fmt.Errorf("database: reading the status figures: %w", err)
 	}
 	err = s.pool.QueryRow(ctx, `
 		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater, attrs_dropped_records, attrs_dropped_at,
-		       database_identity <> blackbox.feed_identity()
+		       records_refused, records_refused_at, database_identity <> blackbox.feed_identity()
 		  FROM blackbox.feed_state`).Scan(&st.Feed.Epoch, &st.Feed.EpochStartedAt, &st.Feed.Committed, &st.Feed.Evicted,
-		&st.Feed.AttrsDropped, &st.Feed.AttrsDroppedAt, &st.Feed.Restored)
+		&st.Feed.AttrsDropped, &st.Feed.AttrsDroppedAt, &st.Feed.Refused, &st.Feed.RefusedAt, &st.Feed.Restored)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, fmt.Errorf("database: reading the feed's state: %w", err)
 	}
 	st.Feed.EpochStartedAt = st.Feed.EpochStartedAt.UTC()
 	st.Feed.AttrsDroppedAt = utcPtr(st.Feed.AttrsDroppedAt)
+	st.Feed.RefusedAt = utcPtr(st.Feed.RefusedAt)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT name, stream_state, last_error, damaged_at IS NOT NULL FROM blackbox.containers

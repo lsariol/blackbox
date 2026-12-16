@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lsariol/blackbox/internal/containers"
 )
@@ -17,6 +18,7 @@ const (
 	GapContainerRemoved = "container_removed"
 	GapCollectorDown    = "collector_down"
 	GapLogDamaged       = "log_damaged"
+	GapRecordRefused    = "record_refused"
 )
 
 const (
@@ -136,63 +138,119 @@ func (s *Store) Save(ctx context.Context, b Batch, now time.Time) error {
 	return commitCheckpoints(ctx, tx, b.Checkpoints)
 }
 
-// SaveWithoutBadFields saves a batch Save refused, dropping fields only from the records whose fields Postgres refuses.
-// It's all or nothing like Save; an error that isn't about a record's fields is returned, with nothing saved.
-func (s *Store) SaveWithoutBadFields(ctx context.Context, b Batch, now time.Time) (dropped int, err error) {
+// SaveReport is what SaveIsolated had to leave out.
+type SaveReport struct {
+	FieldsDropped int // lines saved without the fields Postgres refused
+	Refused       int // lines Postgres refused even without fields: not stored, each recorded as a gap
+}
+
+// SaveIsolated saves a batch Save refused with bad data, leaving out only what Postgres refuses in single lines.
+// It's all or nothing like Save: any other error, or a refusal of every line, is returned with nothing saved.
+func (s *Store) SaveIsolated(ctx context.Context, b Batch, now time.Time) (SaveReport, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("database: saving records: %w", err)
+		return SaveReport{}, fmt.Errorf("database: saving records: %w", err)
 	}
 	defer tx.Rollback(context.Background())
 
 	// A copy, so the caller's batch is unchanged if this fails.
 	records := slices.Clone(b.Records)
-	if dropped, err = isolateBadFields(ctx, tx, records); err != nil {
-		return 0, err
+	var rep SaveReport
+	if err := isolate(ctx, tx, records, now, &rep); err != nil {
+		return SaveReport{}, err
+	}
+	if rep.Refused > 0 {
+		_, err := tx.Exec(ctx, `UPDATE blackbox.feed_state SET records_refused = records_refused + $1, records_refused_at = now()`, rep.Refused)
+		if err != nil {
+			return SaveReport{}, fmt.Errorf("database: counting refused lines: %w", err)
+		}
 	}
 	if err := commitCheckpoints(ctx, tx, b.Checkpoints); err != nil {
-		return 0, err
+		return SaveReport{}, err
 	}
-	return dropped, nil
+	return rep, nil
 }
 
-// isolateBadFields inserts records in order, halving a refused part until the record whose fields are refused is found.
-func isolateBadFields(ctx context.Context, tx pgx.Tx, records []Record) (int, error) {
+// isolate inserts records in order, halving a refused part until each refused line is alone.
+// A lone line is retried without its fields, then left out as a gap if a plain line still goes in.
+func isolate(ctx context.Context, tx pgx.Tx, records []Record, now time.Time, rep *SaveReport) error {
 	if len(records) == 0 {
-		return 0, nil
+		return nil
 	}
+	err := tryCopy(ctx, tx, records)
+	if err == nil || !IsBadData(err) {
+		return err
+	}
+	if len(records) > 1 {
+		half := len(records) / 2
+		if err := isolate(ctx, tx, records[:half], now, rep); err != nil {
+			return err
+		}
+		return isolate(ctx, tx, records[half:], now, rep)
+	}
+
+	r := &records[0]
+	if r.Attrs != nil {
+		r.Attrs, r.AttrsDropped = nil, true
+		if err = tryCopy(ctx, tx, records); err == nil {
+			rep.FieldsDropped++
+			return nil
+		}
+		if !IsBadData(err) {
+			return err
+		}
+	}
+	// A refusal of every line, such as a broken schema, must stop the save, never skip lines.
+	if probeErr := probe(ctx, tx, r.ContainerID, now); probeErr != nil {
+		return fmt.Errorf("database: Postgres refuses even a plain line, so nothing is left out: %w", probeErr)
+	}
+	rep.Refused++
+	return insertGap(ctx, tx, Gap{
+		Kind: GapRecordRefused, ContainerID: &r.ContainerID, From: r.Time, To: r.Time, NotedAt: now,
+		Detail: refusedDetail(err),
+	})
+}
+
+// tryCopy inserts records inside a savepoint, rolled back if Postgres refuses them.
+func tryCopy(ctx context.Context, tx pgx.Tx, records []Record) error {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("database: saving records: %w", err)
+		return fmt.Errorf("database: saving records: %w", err)
 	}
 	err = copyRecords(ctx, sp, records)
 	if err == nil {
 		if err := sp.Commit(ctx); err != nil {
-			return 0, fmt.Errorf("database: saving records: %w", err)
+			return fmt.Errorf("database: saving records: %w", err)
 		}
-		return 0, nil
+		return nil
 	}
 	if rbErr := sp.Rollback(ctx); rbErr != nil {
-		return 0, fmt.Errorf("database: saving records: %w", rbErr)
+		return fmt.Errorf("database: saving records: %w", rbErr)
 	}
-	if !IsBadData(err) || !slices.ContainsFunc(records, func(r Record) bool { return r.Attrs != nil }) {
-		return 0, err
-	}
-	if len(records) == 1 {
-		records[0].Attrs, records[0].AttrsDropped = nil, true
-		n, err := isolateBadFields(ctx, tx, records)
-		return n + 1, err
-	}
-	half := len(records) / 2
-	left, err := isolateBadFields(ctx, tx, records[:half])
+	return err
+}
+
+// probe inserts a plain line and always rolls it back: an error means Postgres refuses every line, not one.
+func probe(ctx context.Context, tx pgx.Tx, container int32, now time.Time) error {
+	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	right, err := isolateBadFields(ctx, tx, records[half:])
-	if err != nil {
-		return 0, err
+	err = copyRecords(ctx, sp, []Record{{ContainerID: container, Time: now, Message: "probe"}})
+	if rbErr := sp.Rollback(ctx); rbErr != nil && err == nil {
+		err = rbErr
 	}
-	return left + right, nil
+	return err
+}
+
+// refusedDetail explains a record_refused gap with Postgres's code and message, never the line itself.
+func refusedDetail(err error) string {
+	code, msg := "", err.Error()
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		code, msg = pgErr.Code, pgErr.Message
+	}
+	return fmt.Sprintf("Postgres refused a line even without its fields, so it isn't stored (%s: %s)", code, msg)
 }
 
 // copyRecords inserts records in order, in one COPY.

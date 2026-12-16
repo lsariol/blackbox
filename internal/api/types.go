@@ -83,8 +83,9 @@ type StatusAnswer struct {
 	Gaps24h        int64      `json:"gaps_24h"`
 	Attention      []string   `json:"attention"`
 
-	AttrsDropped24h int64       `json:"attrs_dropped_24h"` // lines saved without the fields Postgres refused
-	Feed            *FeedStatus `json:"feed"`              // null before the feed's migration
+	AttrsDropped24h int64       `json:"attrs_dropped_24h"`   // lines saved without the fields Postgres refused
+	Refused24h      int64       `json:"records_refused_24h"` // lines not stored because Postgres refused them, each a gap
+	Feed            *FeedStatus `json:"feed"`                // null before the feed's migration
 }
 
 // FeedStatus is the log feed's epoch and what it has lost of records' fields.
@@ -94,6 +95,8 @@ type FeedStatus struct {
 	AttrsDroppedRecords int64      `json:"attrs_dropped_records"` // in this epoch
 	AttrsDroppedAt      *time.Time `json:"attrs_dropped_at"`      // the latest, or null
 	RestorePending      bool       `json:"restore_pending"`       // a restored database, until the next saved line starts a new epoch
+	RecordsRefused      int64      `json:"records_refused"`       // in this epoch, each a record_refused gap
+	RecordsRefusedAt    *time.Time `json:"records_refused_at"`    // the latest, or null
 }
 
 // ErrorCountsAnswer is warn and error lines per project, per UTC hour or day (empty ones left out) and in all.

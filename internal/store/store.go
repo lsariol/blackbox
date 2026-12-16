@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -56,8 +57,12 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
-// IsBadData reports a refused value, which would fail the same way if the write were retried.
+// IsBadData reports a refused value, which would fail the same way if the write were retried:
+// a data exception (class 22), or one value over a limit such as an index's row size (54000).
 func IsBadData(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && len(pgErr.Code) == 5 && pgErr.Code[:2] == "22"
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return (len(pgErr.Code) == 5 && strings.HasPrefix(pgErr.Code, "22")) || pgErr.Code == "54000"
 }

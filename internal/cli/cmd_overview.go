@@ -48,6 +48,9 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	if st.AttrsDropped24h > 0 {
 		lines = append(lines, [2]string{"Fields lost", fmt.Sprintf("%d %s in the last 24 h saved without the fields Postgres refused", st.AttrsDropped24h, plural64(st.AttrsDropped24h, "line", "lines"))})
 	}
+	if st.Refused24h > 0 {
+		lines = append(lines, [2]string{"Lines refused", fmt.Sprintf("%d %s in the last 24 h not stored because Postgres refused them: see \"gaps\"", st.Refused24h, plural64(st.Refused24h, "line", "lines"))})
+	}
 	lines = append(lines, [2]string{"Gaps", gaps})
 	if st.Feed != nil {
 		feed := fmt.Sprintf("epoch %s, since %s", st.Feed.Epoch, formatTime(st.Feed.EpochStartedAt))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,5 +161,46 @@ func TestFeedMigrationOnALiveDatabase(t *testing.T) {
 	}
 	if v, _, err := r.SchemaVersion(ctx); err != nil || v != 3 {
 		t.Errorf("schema version %d, %v", v, err)
+	}
+}
+
+// TestTheFeedMigrationNeedsPgControlSystem revokes what the feed needs, then grants it back as the error says.
+func TestTheFeedMigrationNeedsPgControlSystem(t *testing.T) {
+	const name = "blackbox_permission_test"
+	scratchDatabase(t, name)
+	ctx := context.Background()
+	mURL := inDatabase(t, migratorURL, name)
+	admin, err := pgx.Connect(ctx, inDatabase(t, adminURL, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = migrateTo(ctx, mURL, 0, quiet)
+	if err == nil || !strings.Contains(err.Error(), "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO blackbox_owner, blackbox_app, blackbox_reader") {
+		t.Fatalf("the migration must stop and say what to grant: %v", err)
+	}
+	var tables int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'blackbox' AND tablename = 'feed_state'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("the failed migration changed the schema: %d, %v", tables, err)
+	}
+
+	// The fix the error names, and nothing broader.
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO blackbox_owner, blackbox_app, blackbox_reader`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateTo(ctx, mURL, 0, quiet); err != nil {
+		t.Fatal(err)
+	}
+	s, r := stores(t, name)
+	defer s.Close()
+	defer r.Close()
+	tr := add(t, s, "lys", "lys", "lys", "v1")
+	write(t, s, tr, day, 20, "after the grant")
+	if rows, _ := readAll(t, r, FeedRequest{}, 10); messages(rows) != "after the grant" {
+		t.Errorf("read %q", messages(rows))
 	}
 }

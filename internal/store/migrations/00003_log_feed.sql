@@ -18,6 +18,22 @@
 
 -- +goose Up
 
+-- The feed ties itself to its database with pg_control_system(), which every role may run unless
+-- an administrator revoked it. Check first, so a missing grant stops this migration before it changes anything.
+-- +goose StatementBegin
+DO $$
+DECLARE
+    r text;
+BEGIN
+    -- current_user is the role this migration runs as: blackbox_owner, which blackbox_migrator becomes.
+    FOREACH r IN ARRAY ARRAY[current_user::text, 'blackbox_app', 'blackbox_reader'] LOOP
+        IF NOT has_function_privilege(r, 'pg_catalog.pg_control_system()', 'EXECUTE') THEN
+            RAISE EXCEPTION 'blackbox feed: % can''t run pg_control_system(), which ties the feed to its database: as Admin, run GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO blackbox_owner, blackbox_app, blackbox_reader; in this database, then start Blackbox again', r;
+        END IF;
+    END LOOP;
+END $$;
+-- +goose StatementEnd
+
 -- Wait for writers in flight, and keep new ones out until the triggers exist.
 LOCK TABLE blackbox.records IN ACCESS EXCLUSIVE MODE;
 
@@ -45,7 +61,9 @@ CREATE TABLE blackbox.feed_state (
     committed_highwater   bigint NOT NULL,
     evicted_highwater     bigint NOT NULL,
     attrs_dropped_records bigint NOT NULL DEFAULT 0,
-    attrs_dropped_at      timestamptz
+    attrs_dropped_at      timestamptz,
+    records_refused       bigint NOT NULL DEFAULT 0, -- lines not stored at all, each a record_refused gap
+    records_refused_at    timestamptz
 );
 
 -- Lines from before the feed are delivered but not certified: some may already be gone.
@@ -95,7 +113,8 @@ BEGIN
         UPDATE blackbox.feed_state
            SET epoch = gen_random_uuid(), epoch_started_at = now(), database_identity = here,
                committed_highwater = highest, evicted_highwater = lowest - 1,
-               attrs_dropped_records = dropped, attrs_dropped_at = CASE WHEN dropped > 0 THEN now() END;
+               attrs_dropped_records = dropped, attrs_dropped_at = CASE WHEN dropped > 0 THEN now() END,
+               records_refused = 0, records_refused_at = NULL;
         RETURN NULL;
     END IF;
     RAISE EXCEPTION 'blackbox feed: record id % is at or below the committed highwater %: run blackbox.rotate_feed_epoch() if the database was restored or its sequence reset', lowest, committed;
@@ -155,7 +174,8 @@ BEGIN
         COALESCE((SELECT MAX(id) FROM blackbox.records), 0));
     UPDATE blackbox.feed_state
        SET epoch = fresh, epoch_started_at = now(), database_identity = blackbox.feed_identity(),
-           committed_highwater = hw, evicted_highwater = hw, attrs_dropped_records = 0, attrs_dropped_at = NULL;
+           committed_highwater = hw, evicted_highwater = hw, attrs_dropped_records = 0, attrs_dropped_at = NULL,
+           records_refused = 0, records_refused_at = NULL;
     IF NOT FOUND THEN
         INSERT INTO blackbox.feed_state (epoch, epoch_started_at, database_identity, committed_highwater, evicted_highwater)
         VALUES (fresh, now(), blackbox.feed_identity(), hw, hw);

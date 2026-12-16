@@ -544,11 +544,12 @@ func buildStatus(st store.Status, now time.Time) StatusAnswer {
 		LastReadAt: st.LastReadAt, LastSavedAt: st.LastPersistedAt,
 		StreamsOpen: st.StreamsOpen, StreamsRefused: st.StreamsRefused, StreamsRead: st.Drained,
 		LagSeconds: st.LagSeconds, StoredBytes: st.StoredBytes, MaxBytes: store.MaxBytes, Oldest: st.Oldest,
-		Redacted24h: st.Redacted24h, AttrsDropped24h: st.AttrsDropped24h, Gaps24h: st.Gaps24h, Attention: []string{},
+		Redacted24h: st.Redacted24h, AttrsDropped24h: st.AttrsDropped24h, Refused24h: st.Refused24h, Gaps24h: st.Gaps24h, Attention: []string{},
 	}
 	if st.Feed.Epoch != "" {
 		answer.Feed = &FeedStatus{Epoch: st.Feed.Epoch, EpochStartedAt: st.Feed.EpochStartedAt,
-			AttrsDroppedRecords: st.Feed.AttrsDropped, AttrsDroppedAt: st.Feed.AttrsDroppedAt, RestorePending: st.Feed.Restored}
+			AttrsDroppedRecords: st.Feed.AttrsDropped, AttrsDroppedAt: st.Feed.AttrsDroppedAt, RestorePending: st.Feed.Restored,
+			RecordsRefused: st.Feed.Refused, RecordsRefusedAt: st.Feed.RefusedAt}
 	}
 	attention := func(format string, args ...any) {
 		answer.Attention = append(answer.Attention, fmt.Sprintf(format, args...))

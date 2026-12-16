@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,7 @@ import (
 	"github.com/lsariol/blackbox/internal/store"
 )
 
-// refusingStore refuses a batch whose fields hold "refuse", as Postgres refuses a value it can't store.
+// refusingStore refuses a batch whose fields hold "refuse" or with a "poison" line, as Postgres refuses a value it can't store.
 type refusingStore struct {
 	*fakeStore
 	downOnce *bool
@@ -22,34 +21,50 @@ type refusingStore struct {
 
 func (s refusingStore) Save(ctx context.Context, b store.Batch, now time.Time) error {
 	for _, r := range b.Records {
-		if refused(r) {
+		if refused(r) || poison(r) {
 			return &pgconn.PgError{Code: "22P05", Message: "unsupported Unicode escape sequence"}
 		}
 	}
 	return s.fakeStore.Save(ctx, b, now)
 }
 
-// SaveWithoutBadFields drops only the refused records' fields, as the store does; downOnce fails its first call.
-func (s refusingStore) SaveWithoutBadFields(ctx context.Context, b store.Batch, now time.Time) (int, error) {
+// SaveIsolated leaves out what the store would: refused fields, and poison lines as gaps; downOnce fails its first call.
+func (s refusingStore) SaveIsolated(ctx context.Context, b store.Batch, now time.Time) (store.SaveReport, error) {
 	s.mu.Lock()
 	down := *s.downOnce
 	*s.downOnce = false
 	s.mu.Unlock()
 	if down {
-		return 0, errors.New("database: connection lost")
+		return store.SaveReport{}, errors.New("database: connection lost")
 	}
-	b.Records = slices.Clone(b.Records)
-	dropped := 0
-	for i, r := range b.Records {
-		if refused(r) {
-			b.Records[i].Attrs, b.Records[i].AttrsDropped = nil, true
-			dropped++
+	var rep store.SaveReport
+	var gaps []store.Gap
+	kept := make([]store.Record, 0, len(b.Records))
+	for _, r := range b.Records {
+		switch {
+		case poison(r):
+			rep.Refused++
+			gaps = append(gaps, store.Gap{Kind: store.GapRecordRefused, ContainerID: &r.ContainerID, From: r.Time, To: r.Time, NotedAt: now})
+			continue
+		case refused(r):
+			r.Attrs, r.AttrsDropped = nil, true
+			rep.FieldsDropped++
 		}
+		kept = append(kept, r)
 	}
-	return dropped, s.fakeStore.Save(ctx, b, now)
+	b.Records = kept
+	if err := s.fakeStore.Save(ctx, b, now); err != nil {
+		return store.SaveReport{}, err
+	}
+	s.mu.Lock()
+	s.gaps = append(s.gaps, gaps...)
+	s.mu.Unlock()
+	return rep, nil
 }
 
 func refused(r store.Record) bool { return strings.Contains(string(r.Attrs), `"refuse"`) }
+
+func poison(r store.Record) bool { return strings.Contains(r.Message, "poison") }
 
 func TestOnlyTheRefusedLineLosesItsFields(t *testing.T) {
 	s := runRefusing(t, false, time.Hour)
