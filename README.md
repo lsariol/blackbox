@@ -9,7 +9,7 @@ Blackbox is a self-hosted log store for a Docker server: it collects every conta
 - **Structured where it can be.** JSON lines, Go's `slog` text format and Go's `log` package are read into a level, a message and fields where they have them. Anything else is kept as plain text. Common secrets (bearer tokens, passwords in URLs, authorization and cookie headers, and fields named like passwords, secrets, tokens or API keys) are redacted before a line is stored.
 - **Search.** Find lines by time, project, service, container, version, level, stream, text or field, and read the lines around any line, for a stack trace after a panic.
 - **Repeated errors.** Error and warning lines are counted per project per hour or day, and grouped by fingerprint: the message with its ids and numbers taken out, so the same problem counts once however often it repeats.
-- **It says what it missed.** Lines that were lost, or may have been, are recorded as gaps: a container removed before it was read to the end, the collector not running, or a Docker log damaged, for example by a power cut.
+- **It says what it missed.** Lines that were lost, or may have been, are recorded as gaps: a container removed before it was read to the end, the collector not running, a Docker log damaged, for example by a power cut, or a line the database refused to store.
 - **A feed for other services.** `/v1/log-feed` hands every stored line to a consuming service once, in the order lines were saved, and says when lines it hadn't read yet were deleted by retention first.
 - **Read-only, with one token per consumer.** The API only reads, and each program that uses it has its own bearer token and scopes.
 
@@ -35,6 +35,8 @@ A line counts as read once its transaction commits, together with its container'
 | A container removed before it was read to the end | A `container_removed` gap. |
 | The collector down for over a minute | A `collector_down` gap. |
 | A damaged Docker log | Docker silently skips what's after the damage, so Blackbox checks for that, records a `log_damaged` gap and keeps collecting new lines. |
+| Postgres refuses a line's fields | That line is stored without them and marked `attrs_dropped`; the other lines keep theirs. |
+| Postgres refuses a line even without its fields | That line isn't stored. A `record_refused` gap with its container and time is saved in the same transaction as the rest of its batch, `status` counts it, the collector warns at most once a minute, and collection goes on. If Postgres refuses every line, or the cause is a connection, permission or schema problem, nothing is left out: the batch is read again once the database accepts it. |
 
 ### The CLI
 
@@ -107,7 +109,7 @@ Each consumer's token carries scopes. `logs:read` reads everything except the fe
 - **Records** have the same fields as a search's, plus `attrs_dropped`. That field is `true` when Postgres refused the line's fields, so the line was stored without them. Only the lines whose fields were refused lose them; the other lines saved with them keep theirs. Records come in the order they were saved, which isn't the order of `ts`: a container's backlog read late has older times than lines saved before it. Apply any cut-off by time yourself. Never use `ts` or `id` as your position: only the cursor.
 - **`next_cursor`** is opaque. It's returned on every page, empty ones too. `has_more: true` means ask again at once. `false` means you've caught up, so poll again later with the same cursor.
 - **Order.** Every insert waits its turn for a lock that the database takes before it hands out any id, and keeps it until the insert commits. So a line committed later never gets a lower position. A position skipped because its transaction rolled back is not a loss.
-- **Coverage** describes the records between the cursor you sent and `next_cursor`. `complete_within_retention` means you got every line Blackbox saved in that stretch. `retention_gap_possible` means retention (30 days, 1 GB) deleted at least one line after your cursor before you read it. The page still brings every line that's left, and `retention_gap_possible` is `true`. A first read without a cursor also says this, since Blackbox can't vouch for what was deleted before you started. Lines Blackbox never received are listed by `GET /v1/gaps`, as for any consumer.
+- **Coverage** describes the records between the cursor you sent and `next_cursor`. `complete_within_retention` means you got every line Blackbox saved in that stretch. `retention_gap_possible` means retention (30 days, 1 GB) deleted at least one line after your cursor before you read it. The page still brings every line that's left, and `retention_gap_possible` is `true`. A first read without a cursor also says this, since Blackbox can't vouch for what was deleted before you started. Lines Blackbox never received, and lines it received but couldn't store (`record_refused`), are listed by `GET /v1/gaps`, as for any consumer.
 - **Errors.** `400` with `"code": "invalid_request"` for a bad `limit` or an unknown parameter, or `"invalid_cursor"` for a cursor the feed didn't give out. `409` with `"code": "epoch_mismatch"` means the feed started a new epoch, after its database was restored: start again without a cursor, and expect lines you've already processed to come again. `409` with `"code": "cursor_ahead"` means the database went back in time without a new epoch: keep your cursor and retry until the operator starts one. Both `409` answers carry the current `epoch`. `503` with `"code": "restore_pending"` and a `Retry-After` header means the database was just restored from a backup and the feed hasn't started its new epoch yet. It answers every request this way, with or without a cursor, until the collector saves its next line, usually within seconds. Keep your cursor and retry: you'll then get `epoch_mismatch`.
 
 Example answers for each case are in [`internal/api/testdata/feed/v1/`](internal/api/testdata/feed/v1/), checked by the tests. The cursor's `f1` prefix and the path's `/v1/` are the contract's version.
@@ -116,7 +118,7 @@ Example answers for each case are in [`internal/api/testdata/feed/v1/`](internal
 
 - Go 1.27.5
 - Docker, to run the containers and the test stage
-- PostgreSQL 16
+- PostgreSQL 16. Blackbox's roles (`blackbox_owner`, `blackbox_app` and `blackbox_reader`) must be able to run `pg_catalog.pg_control_system()`, which every role can by default. If an administrator revoked it, the feed's migration stops Blackbox before changing anything and names the fix: as a superuser, in Blackbox's database, `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO blackbox_owner, blackbox_app, blackbox_reader;`.
 
 ## Getting started
 
