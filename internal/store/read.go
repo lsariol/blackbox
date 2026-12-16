@@ -54,6 +54,8 @@ type Row struct {
 	Attrs     []byte
 	Truncated bool
 	Redacted  bool
+
+	AttrsDropped bool // read only by the feed
 }
 
 // Result is one page of a search.
@@ -313,8 +315,10 @@ type Status struct {
 	LastError       string
 	Oldest          *time.Time
 	Redacted24h     int64
+	AttrsDropped24h int64 // lines saved without their fields
 	Gaps24h         int64
 	Problems        []StreamProblem
+	Feed            FeedState // without Oldest
 }
 
 // ReadStatus gathers the collector's report and the figures around it.
@@ -336,12 +340,22 @@ func (s *Store) ReadStatus(ctx context.Context, now time.Time) (Status, error) {
 	err = s.pool.QueryRow(ctx, `
 		SELECT (SELECT MIN(ts) FROM blackbox.records),
 		       (SELECT COUNT(*) FROM blackbox.records WHERE redacted AND ts >= $1),
+		       (SELECT COUNT(*) FROM blackbox.records WHERE attrs_dropped AND ts >= $1),
 		       (SELECT COUNT(*) FROM blackbox.gaps WHERE noted_at >= $1),
 		       (SELECT COUNT(*) FROM blackbox.containers WHERE removed_at IS NULL AND drained_at IS NOT NULL)`, day,
-	).Scan(&st.Oldest, &st.Redacted24h, &st.Gaps24h, &st.Drained)
+	).Scan(&st.Oldest, &st.Redacted24h, &st.AttrsDropped24h, &st.Gaps24h, &st.Drained)
 	if err != nil {
 		return Status{}, fmt.Errorf("database: reading the status figures: %w", err)
 	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater, attrs_dropped_records, attrs_dropped_at
+		  FROM blackbox.feed_state`).Scan(&st.Feed.Epoch, &st.Feed.EpochStartedAt, &st.Feed.Committed, &st.Feed.Evicted,
+		&st.Feed.AttrsDropped, &st.Feed.AttrsDroppedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Status{}, fmt.Errorf("database: reading the feed's state: %w", err)
+	}
+	st.Feed.EpochStartedAt = st.Feed.EpochStartedAt.UTC()
+	st.Feed.AttrsDroppedAt = utcPtr(st.Feed.AttrsDroppedAt)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT name, stream_state, last_error, damaged_at IS NOT NULL FROM blackbox.containers

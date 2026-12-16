@@ -31,6 +31,8 @@ env)
 	echo "export BLACKBOX_TEST_DATABASE_MIGRATOR_URL='postgres://blackbox_migrator:migrator@127.0.0.1:$PORT/blackbox_db?sslmode=disable'"
 	echo "export BLACKBOX_TEST_DATABASE_URL='postgres://blackbox_app:app@127.0.0.1:$PORT/blackbox_db?sslmode=disable'"
 	echo "export BLACKBOX_TEST_DATABASE_READER_URL='postgres://blackbox_reader:reader@127.0.0.1:$PORT/blackbox_db?sslmode=disable'"
+	# For the tests that make and drop a database of their own.
+	echo "export BLACKBOX_TEST_DATABASE_ADMIN_URL='postgres://Admin:admin@127.0.0.1:$PORT/postgres?sslmode=disable'"
 	;;
 down)
 	docker rm -f "$NAME" >/dev/null

@@ -32,6 +32,11 @@ const undefinedTable = "42P01"
 
 // Migrate applies pending migrations as blackbox_migrator, under an advisory lock.
 func Migrate(ctx context.Context, connString string, log *slog.Logger) error {
+	return migrateTo(ctx, connString, 0, log)
+}
+
+// migrateTo applies migrations up to version, or all of them for 0.
+func migrateTo(ctx context.Context, connString string, version int64, log *slog.Logger) error {
 	db, err := sql.Open("pgx", connString)
 	if err != nil {
 		return fmt.Errorf("database: BLACKBOX_DATABASE_MIGRATOR_URL isn't a valid connection string: %w", err)
@@ -58,7 +63,12 @@ func Migrate(ctx context.Context, connString string, log *slog.Logger) error {
 		return fmt.Errorf("database: preparing migrations: %w", err)
 	}
 
-	results, err := provider.Up(ctx)
+	var results []*goose.MigrationResult
+	if version > 0 {
+		results, err = provider.UpTo(ctx, version)
+	} else {
+		results, err = provider.Up(ctx)
+	}
 	for _, r := range results {
 		log.Info("migration applied", "migration", r.Source.Path, "took", r.Duration.String())
 	}

@@ -35,15 +35,16 @@ type Tracked struct {
 
 // Record is one log line to save.
 type Record struct {
-	ContainerID int32
-	Time        time.Time
-	Stream      int16
-	Level       int16
-	Format      int16
-	Message     string
-	Attrs       []byte // JSON, nil without fields
-	Truncated   bool
-	Redacted    bool
+	ContainerID  int32
+	Time         time.Time
+	Stream       int16
+	Level        int16
+	Format       int16
+	Message      string
+	Attrs        []byte // JSON, nil without fields
+	Truncated    bool
+	Redacted     bool
+	AttrsDropped bool // saved without the fields Postgres refused
 }
 
 // Batch is what one flush saves: the records, and how far each container got.
@@ -134,10 +135,10 @@ func (s *Store) Save(ctx context.Context, b Batch, now time.Time) error {
 		if r.Attrs != nil {
 			attrs = string(r.Attrs)
 		}
-		rows[i] = []any{r.ContainerID, r.Time.UTC(), r.Stream, r.Level, r.Format, r.Message, attrs, r.Truncated, r.Redacted}
+		rows[i] = []any{r.ContainerID, r.Time.UTC(), r.Stream, r.Level, r.Format, r.Message, attrs, r.Truncated, r.Redacted, r.AttrsDropped}
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"blackbox", "records"},
-		[]string{"container_id", "ts", "stream", "level", "format", "message", "attrs", "truncated", "redacted"},
+		[]string{"container_id", "ts", "stream", "level", "format", "message", "attrs", "truncated", "redacted", "attrs_dropped"},
 		pgx.CopyFromRows(rows))
 	if err != nil {
 		return fmt.Errorf("database: saving records: %w", err)
