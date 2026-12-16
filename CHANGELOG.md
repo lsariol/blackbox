@@ -2,6 +2,13 @@
 
 All notable changes to Blackbox. Versions follow [semantic versioning](https://semver.org).
 
+## v0.0.4 (2026-12-16)
+
+The log feed's first consumer, Wake, is now called Tide.
+
+### Breaking
+- **The feed's consumer is `tide`**, with its token in `SHARED_BLACKBOX_TIDE_TOKEN` instead of `SHARED_BLACKBOX_WAKE_TOKEN`. Its scopes, `feed:read` and `status:read`, and the feed itself are unchanged. A deployment that fills variables from a secret store needs the new key to exist, and no longer needs the old one.
+
 ## v0.0.3 (2026-12-16)
 
 The log feed: every stored line once, in the order it was saved, for services that process all of Blackbox's lines, with Wake as its first consumer. Collection also keeps going past lines Postgres can't store.
