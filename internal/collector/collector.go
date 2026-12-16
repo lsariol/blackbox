@@ -78,6 +78,7 @@ type Store interface {
 	Tracked(ctx context.Context) ([]store.Tracked, error)
 	Register(ctx context.Context, c containers.Container, checkpoint int64, now time.Time) (store.Tracked, error)
 	Save(ctx context.Context, b store.Batch, now time.Time) error
+	SaveWithoutBadFields(ctx context.Context, b store.Batch, now time.Time) (dropped int, err error)
 	SetDrained(ctx context.Context, id int32, at, started *time.Time) error
 	SetRemoved(ctx context.Context, id int32, at time.Time) error
 	SetDamaged(ctx context.Context, id int32, gap store.Gap) error
@@ -391,15 +392,14 @@ func (c *Collector) flush(ctx context.Context) {
 	defer cancel()
 	err := c.db.Save(saveCtx, c.pending, now)
 	if store.IsBadData(err) {
-		dropped := 0
-		for i := range c.pending.Records {
-			if c.pending.Records[i].Attrs != nil {
-				c.pending.Records[i].Attrs, c.pending.Records[i].AttrsDropped = nil, true
-				dropped++
-			}
+		// Finding the refused lines takes several round trips, so it gets its own time.
+		isolateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*callTimeout)
+		defer cancel()
+		dropped, isolateErr := c.db.SaveWithoutBadFields(isolateCtx, c.pending, now)
+		if isolateErr == nil {
+			c.opts.Log.Warn("Postgres refused some lines' fields: saved those lines without them", "lines", dropped, "err", err)
 		}
-		c.opts.Log.Warn("Postgres refused a line's fields: saving this batch without them", "lines", dropped, "err", err)
-		err = c.db.Save(saveCtx, c.pending, now)
+		err = isolateErr
 	}
 	if err != nil {
 		c.problem(&c.dbErr, "saving failed: reopening the streams once the database answers", err)

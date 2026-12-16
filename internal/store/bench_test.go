@@ -59,6 +59,24 @@ func BenchmarkSave1000(b *testing.B) {
 	b.ReportMetric(float64(b.N*1000)/b.Elapsed().Seconds(), "lines/s")
 }
 
+// BenchmarkSaveRefused is the slower path a batch takes when two of its lines have fields Postgres refuses.
+func BenchmarkSaveRefused(b *testing.B) {
+	s := openBench(b)
+	tr := addBench(b, s, "lys")
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := range b.N {
+		batch := benchBatch(tr, day.Add(time.Duration(i)*time.Second), 1000)
+		batch.Records[200].Attrs, batch.Records[700].Attrs = []byte(refusedFields), []byte(refusedFields)
+		if err := s.Save(ctx, batch, day); !IsBadData(err) {
+			b.Fatal(err)
+		}
+		if dropped, err := s.SaveWithoutBadFields(ctx, batch, day); err != nil || dropped != 2 {
+			b.Fatal(dropped, err)
+		}
+	}
+}
+
 // BenchmarkSaveContended has four writers at once, as two overlapping collectors would be.
 func BenchmarkSaveContended(b *testing.B) {
 	s := openBench(b)

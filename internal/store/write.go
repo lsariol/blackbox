@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -129,21 +130,93 @@ func (s *Store) Save(ctx context.Context, b Batch, now time.Time) error {
 	}
 	defer tx.Rollback(context.Background())
 
-	rows := make([][]any, len(b.Records))
-	for i, r := range b.Records {
+	if err := copyRecords(ctx, tx, b.Records); err != nil {
+		return err
+	}
+	return commitCheckpoints(ctx, tx, b.Checkpoints)
+}
+
+// SaveWithoutBadFields saves a batch Save refused, dropping fields only from the records whose fields Postgres refuses.
+// It's all or nothing like Save; an error that isn't about a record's fields is returned, with nothing saved.
+func (s *Store) SaveWithoutBadFields(ctx context.Context, b Batch, now time.Time) (dropped int, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("database: saving records: %w", err)
+	}
+	defer tx.Rollback(context.Background())
+
+	// A copy, so the caller's batch is unchanged if this fails.
+	records := slices.Clone(b.Records)
+	if dropped, err = isolateBadFields(ctx, tx, records); err != nil {
+		return 0, err
+	}
+	if err := commitCheckpoints(ctx, tx, b.Checkpoints); err != nil {
+		return 0, err
+	}
+	return dropped, nil
+}
+
+// isolateBadFields inserts records in order, halving a refused part until the record whose fields are refused is found.
+func isolateBadFields(ctx context.Context, tx pgx.Tx, records []Record) (int, error) {
+	if len(records) == 0 {
+		return 0, nil
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("database: saving records: %w", err)
+	}
+	err = copyRecords(ctx, sp, records)
+	if err == nil {
+		if err := sp.Commit(ctx); err != nil {
+			return 0, fmt.Errorf("database: saving records: %w", err)
+		}
+		return 0, nil
+	}
+	if rbErr := sp.Rollback(ctx); rbErr != nil {
+		return 0, fmt.Errorf("database: saving records: %w", rbErr)
+	}
+	if !IsBadData(err) || !slices.ContainsFunc(records, func(r Record) bool { return r.Attrs != nil }) {
+		return 0, err
+	}
+	if len(records) == 1 {
+		records[0].Attrs, records[0].AttrsDropped = nil, true
+		n, err := isolateBadFields(ctx, tx, records)
+		return n + 1, err
+	}
+	half := len(records) / 2
+	left, err := isolateBadFields(ctx, tx, records[:half])
+	if err != nil {
+		return 0, err
+	}
+	right, err := isolateBadFields(ctx, tx, records[half:])
+	if err != nil {
+		return 0, err
+	}
+	return left + right, nil
+}
+
+// copyRecords inserts records in order, in one COPY.
+func copyRecords(ctx context.Context, tx pgx.Tx, records []Record) error {
+	rows := make([][]any, len(records))
+	for i, r := range records {
 		var attrs any
 		if r.Attrs != nil {
 			attrs = string(r.Attrs)
 		}
 		rows[i] = []any{r.ContainerID, r.Time.UTC(), r.Stream, r.Level, r.Format, r.Message, attrs, r.Truncated, r.Redacted, r.AttrsDropped}
 	}
-	_, err = tx.CopyFrom(ctx, pgx.Identifier{"blackbox", "records"},
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"blackbox", "records"},
 		[]string{"container_id", "ts", "stream", "level", "format", "message", "attrs", "truncated", "redacted", "attrs_dropped"},
 		pgx.CopyFromRows(rows))
 	if err != nil {
 		return fmt.Errorf("database: saving records: %w", err)
 	}
-	for id, checkpoint := range b.Checkpoints {
+	return nil
+}
+
+// commitCheckpoints moves each container's checkpoint and commits, so records and checkpoints land together.
+func commitCheckpoints(ctx context.Context, tx pgx.Tx, checkpoints map[int32]int64) error {
+	for id, checkpoint := range checkpoints {
 		_, err := tx.Exec(ctx, `
 			UPDATE blackbox.containers
 			   SET checkpoint_ns = GREATEST(checkpoint_ns, $2), last_record_at = $3
