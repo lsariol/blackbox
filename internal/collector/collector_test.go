@@ -119,6 +119,10 @@ func (f *fakeDocker) Latest(ctx context.Context, id string) (time.Time, bool, er
 func (f *fakeDocker) Stream(ctx context.Context, id string, start containers.Start) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A closed stream's call never reaches Docker; checked under the lock, so it can't land after its replacement.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.opens = append(f.opens, start)
 	if f.streamErr != nil {
 		return nil, f.streamErr
