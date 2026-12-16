@@ -50,7 +50,11 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	}
 	lines = append(lines, [2]string{"Gaps", gaps})
 	if st.Feed != nil {
-		lines = append(lines, [2]string{"Feed", fmt.Sprintf("epoch %s, since %s", st.Feed.Epoch, formatTime(st.Feed.EpochStartedAt))})
+		feed := fmt.Sprintf("epoch %s, since %s", st.Feed.Epoch, formatTime(st.Feed.EpochStartedAt))
+		if st.Feed.RestorePending {
+			feed += ", restored: a new epoch starts with the next line"
+		}
+		lines = append(lines, [2]string{"Feed", feed})
 	}
 	fields(lines)
 	if len(st.Attention) > 0 {

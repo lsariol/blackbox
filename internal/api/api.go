@@ -278,7 +278,11 @@ func (s *Server) withDB(w http.ResponseWriter, r *http.Request, fn func(ctx cont
 	var conflict *store.FeedConflict
 	switch {
 	case errors.As(err, &conflict):
-		writeJSON(w, http.StatusConflict, feedConflictAnswer(conflict))
+		status, answer := feedConflictAnswer(conflict)
+		if status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", restoreRetry)
+		}
+		writeJSON(w, status, answer)
 	case errors.Is(err, store.ErrNoRecord):
 		writeError(w, http.StatusNotFound, "no such record: it may have aged out")
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -544,10 +548,13 @@ func buildStatus(st store.Status, now time.Time) StatusAnswer {
 	}
 	if st.Feed.Epoch != "" {
 		answer.Feed = &FeedStatus{Epoch: st.Feed.Epoch, EpochStartedAt: st.Feed.EpochStartedAt,
-			AttrsDroppedRecords: st.Feed.AttrsDropped, AttrsDroppedAt: st.Feed.AttrsDroppedAt}
+			AttrsDroppedRecords: st.Feed.AttrsDropped, AttrsDroppedAt: st.Feed.AttrsDroppedAt, RestorePending: st.Feed.Restored}
 	}
 	attention := func(format string, args ...any) {
 		answer.Attention = append(answer.Attention, fmt.Sprintf(format, args...))
+	}
+	if st.Feed.Restored {
+		attention("the database was restored: the feed refuses readers until the collector saves a line and starts a new epoch")
 	}
 	if !st.Reported {
 		attention("the collector hasn't reported yet: check docker logs blackbox-collector")

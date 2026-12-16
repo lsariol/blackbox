@@ -190,15 +190,21 @@ func (s *Server) feed(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// feedConflictAnswer explains a 409: what happened, and what the reader does now.
-func feedConflictAnswer(c *store.FeedConflict) FeedError {
+// restoreRetry is how long a reader waits for a restored database's new epoch: the collector writes every few seconds.
+const restoreRetry = "10"
+
+// feedConflictAnswer explains a refused position: what happened, and what the reader does now.
+func feedConflictAnswer(c *store.FeedConflict) (int, FeedError) {
 	epoch := c.State.Epoch
 	switch c.Code {
+	case store.ConflictRestored:
+		return http.StatusServiceUnavailable, FeedError{Code: c.Code, Error: "Blackbox's database was restored from a backup, and the feed starts a new epoch with the next line it saves. " +
+			"Keep your cursor and retry later: it then answers epoch_mismatch, and you start again without one"}
 	case store.ConflictEpoch:
-		return FeedError{Code: c.Code, Epoch: &epoch, Error: "this cursor is from another feed epoch: Blackbox's database was restored or its order reset, so old positions mean nothing now. " +
+		return http.StatusConflict, FeedError{Code: c.Code, Epoch: &epoch, Error: "this cursor is from another feed epoch: Blackbox's database was restored or its order reset, so old positions mean nothing now. " +
 			"Start again without a cursor, keep positions only with the new epoch, and expect records you've already processed to come again"}
 	default:
-		return FeedError{Code: c.Code, Epoch: &epoch, Error: "this cursor is ahead of the feed: Blackbox's database went back in time, probably restored from a backup without a new epoch. " +
+		return http.StatusConflict, FeedError{Code: c.Code, Epoch: &epoch, Error: "this cursor is ahead of the feed: Blackbox's database went back in time, probably restored from a backup without a new epoch. " +
 			"Keep your cursor and retry later: Blackbox's operator has to start a new epoch, and then this answers epoch_mismatch"}
 	}
 }

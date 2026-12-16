@@ -47,6 +47,8 @@ func (f *fakeFeed) Feed(ctx context.Context, req store.FeedRequest, take func(st
 		return store.FeedPage{}, f.err
 	}
 	switch {
+	case f.state.Restored:
+		return store.FeedPage{}, &store.FeedConflict{Code: store.ConflictRestored, State: f.state}
 	case req.Epoch != "" && req.Epoch != f.state.Epoch:
 		return store.FeedPage{}, &store.FeedConflict{Code: store.ConflictEpoch, State: f.state}
 	case req.After > f.state.Committed:
@@ -309,6 +311,21 @@ func TestFeedConflicts(t *testing.T) {
 		if code != http.StatusConflict || e.Code != want || e.Epoch == nil || *e.Epoch != epoch || e.Error == "" {
 			t.Errorf("%s: %d %s", path, code, body)
 		}
+	}
+}
+
+// TestFeedRestorePending is a restored database before its new epoch: every read waits, with or without a cursor.
+func TestFeedRestorePending(t *testing.T) {
+	st := feedState()
+	st.Restored = true
+	s := newFeedServer(t, &fakeFeed{fakeReader: &fakeReader{}, state: st, rows: feedRows()}, withWake())
+	for _, path := range []string{"/v1/log-feed", "/v1/log-feed?cursor=" + cursorAt(epoch, 45)} {
+		code, body, h := call(t, s, path, wakeToken)
+		e := decode[FeedError](t, body)
+		if code != http.StatusServiceUnavailable || e.Code != store.ConflictRestored || e.Epoch != nil || h.Get("Retry-After") != restoreRetry {
+			t.Errorf("%s: %d %s %v", path, code, body, h)
+		}
+		fixture(t, "error-restore-pending", code, body)
 	}
 }
 

@@ -27,6 +27,13 @@ func TestStatusShowsTheFeed(t *testing.T) {
 	if !strings.Contains(o, "Fields lost:") || !strings.Contains(o, "3 lines in the last 24 h") {
 		t.Errorf("%s", o)
 	}
+
+	st.Feed.RestorePending = true
+	st.Attention = []string{"the database was restored: the feed refuses readers until the collector saves a line and starts a new epoch"}
+	o, e, err = exec(t, &fakeAPI{status: st}, "status")
+	if err == nil || !strings.Contains(o, "restored: a new epoch starts with the next line") || !strings.Contains(e, "Needs attention: the database was restored") {
+		t.Errorf("%v: %s / %s", err, o, e)
+	}
 }
 
 func TestOptionalConsumerIsOffNotMissing(t *testing.T) {

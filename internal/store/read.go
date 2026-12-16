@@ -348,9 +348,10 @@ func (s *Store) ReadStatus(ctx context.Context, now time.Time) (Status, error) {
 		return Status{}, fmt.Errorf("database: reading the status figures: %w", err)
 	}
 	err = s.pool.QueryRow(ctx, `
-		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater, attrs_dropped_records, attrs_dropped_at
+		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater, attrs_dropped_records, attrs_dropped_at,
+		       database_identity <> blackbox.feed_identity()
 		  FROM blackbox.feed_state`).Scan(&st.Feed.Epoch, &st.Feed.EpochStartedAt, &st.Feed.Committed, &st.Feed.Evicted,
-		&st.Feed.AttrsDropped, &st.Feed.AttrsDroppedAt)
+		&st.Feed.AttrsDropped, &st.Feed.AttrsDroppedAt, &st.Feed.Restored)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, fmt.Errorf("database: reading the feed's state: %w", err)
 	}

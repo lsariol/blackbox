@@ -18,6 +18,7 @@ type FeedState struct {
 	AttrsDropped   int64 // records saved without their fields in this epoch
 	AttrsDroppedAt *time.Time
 	Oldest         *time.Time // the oldest retained record's time; nil when there are none
+	Restored       bool       // written in another database: a restored dump, until the next insert starts a new epoch
 }
 
 // FeedRequest is where a feed read starts; Epoch "" means a reader with no position yet.
@@ -34,9 +35,9 @@ type FeedPage struct {
 	More  bool  // rows after Last were left for the next read
 }
 
-// FeedConflict refuses a position from another epoch or from ahead of the database.
+// FeedConflict refuses a position from another epoch, from ahead of the database, or a read of a restored database.
 type FeedConflict struct {
-	Code  string // "epoch_mismatch" or "cursor_ahead"
+	Code  string // one of the Conflict codes
 	State FeedState
 }
 
@@ -46,8 +47,9 @@ func (e *FeedConflict) Error() string {
 
 // Feed conflict codes.
 const (
-	ConflictEpoch = "epoch_mismatch"
-	ConflictAhead = "cursor_ahead"
+	ConflictEpoch    = "epoch_mismatch"
+	ConflictAhead    = "cursor_ahead"
+	ConflictRestored = "restore_pending" // every read, until the next insert starts a new epoch
 )
 
 // Feed hands each record after req.After, in id order, to take until it returns false, from one snapshot.
@@ -61,9 +63,10 @@ func (s *Store) Feed(ctx context.Context, req FeedRequest, take func(Row) bool) 
 	var st FeedState
 	err = tx.QueryRow(ctx, `
 		SELECT epoch::text, epoch_started_at, committed_highwater, evicted_highwater,
-		       attrs_dropped_records, attrs_dropped_at, (SELECT MIN(ts) FROM blackbox.records)
+		       attrs_dropped_records, attrs_dropped_at, (SELECT MIN(ts) FROM blackbox.records),
+		       database_identity <> blackbox.feed_identity()
 		  FROM blackbox.feed_state`).Scan(&st.Epoch, &st.EpochStartedAt, &st.Committed, &st.Evicted,
-		&st.AttrsDropped, &st.AttrsDroppedAt, &st.Oldest)
+		&st.AttrsDropped, &st.AttrsDroppedAt, &st.Oldest, &st.Restored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FeedPage{}, errors.New("database: the feed has no state row: blackbox-collector's migrations make it; check its log")
 	}
@@ -75,6 +78,9 @@ func (s *Store) Feed(ctx context.Context, req FeedRequest, take func(Row) bool) 
 	st.Oldest = utcPtr(st.Oldest)
 
 	switch {
+	// Positions from before a restore would point at other lines, and this epoch is about to end.
+	case st.Restored:
+		return FeedPage{}, &FeedConflict{Code: ConflictRestored, State: st}
 	case req.Epoch != "" && req.Epoch != st.Epoch:
 		return FeedPage{}, &FeedConflict{Code: ConflictEpoch, State: st}
 	case req.After > st.Committed:

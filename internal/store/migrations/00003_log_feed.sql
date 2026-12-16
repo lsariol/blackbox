@@ -11,7 +11,10 @@
 --
 -- The feed is only as reliable as these triggers: disabling them, or loading
 -- rows with session_replication_role = replica, needs blackbox.rotate_feed_epoch()
--- afterwards. So does restoring the database from a backup.
+-- afterwards. So does restoring the database from a backup. A restored dump is
+-- also caught on its own: the state row names the database it was written in,
+-- readers are refused while it names another, and the next insert starts a new
+-- epoch.
 
 -- +goose Up
 
@@ -24,11 +27,21 @@ ALTER TABLE blackbox.records ALTER COLUMN id SET CACHE 1;
 -- Lines saved without their fields because Postgres refused them.
 ALTER TABLE blackbox.records ADD COLUMN attrs_dropped boolean NOT NULL DEFAULT false;
 
+-- The database the feed's state belongs to: a restored dump is a new server or a new database.
+-- Both values survive restarts, so a restart never looks like a restore.
+-- +goose StatementBegin
+CREATE FUNCTION blackbox.feed_identity() RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT (SELECT system_identifier FROM pg_control_system())::text || '/' ||
+           (SELECT oid FROM pg_database WHERE datname = current_database())::text
+$$;
+-- +goose StatementEnd
+
 -- One row. epoch names the id space: it changes when positions stop meaning what they did.
 CREATE TABLE blackbox.feed_state (
     id                    boolean PRIMARY KEY DEFAULT true CHECK (id),
     epoch                 uuid NOT NULL,
     epoch_started_at      timestamptz NOT NULL,
+    database_identity     text NOT NULL,
     committed_highwater   bigint NOT NULL,
     evicted_highwater     bigint NOT NULL,
     attrs_dropped_records bigint NOT NULL DEFAULT 0,
@@ -36,8 +49,8 @@ CREATE TABLE blackbox.feed_state (
 );
 
 -- Lines from before the feed are delivered but not certified: some may already be gone.
-INSERT INTO blackbox.feed_state (epoch, epoch_started_at, committed_highwater, evicted_highwater)
-SELECT gen_random_uuid(), now(), hw, hw
+INSERT INTO blackbox.feed_state (epoch, epoch_started_at, database_identity, committed_highwater, evicted_highwater)
+SELECT gen_random_uuid(), now(), blackbox.feed_identity(), hw, hw
   FROM (SELECT GREATEST(
             COALESCE(pg_sequence_last_value(pg_get_serial_sequence('blackbox.records', 'id')::regclass), 0),
             COALESCE((SELECT MAX(id) FROM blackbox.records), 0)) AS hw) h;
@@ -58,6 +71,8 @@ DECLARE
     highest   bigint;
     dropped   bigint;
     committed bigint;
+    here      text := blackbox.feed_identity();
+    written   text;
 BEGIN
     SELECT MIN(id), MAX(id), COUNT(*) FILTER (WHERE attrs_dropped) INTO lowest, highest, dropped FROM new_rows;
     IF highest IS NULL THEN
@@ -67,13 +82,21 @@ BEGIN
        SET committed_highwater = highest,
            attrs_dropped_records = attrs_dropped_records + dropped,
            attrs_dropped_at = CASE WHEN dropped > 0 THEN now() ELSE attrs_dropped_at END
-     WHERE committed_highwater < lowest;
+     WHERE committed_highwater < lowest AND database_identity = here;
     IF FOUND THEN
         RETURN NULL;
     END IF;
-    SELECT committed_highwater INTO committed FROM blackbox.feed_state;
+    SELECT committed_highwater, database_identity INTO committed, written FROM blackbox.feed_state;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'blackbox feed: feed_state has no row, so records can''t be saved in order: run the migrations again';
+    END IF;
+    IF written <> here THEN
+        -- A restored dump: positions handed out before can't be trusted, and lines after the dump are lost.
+        UPDATE blackbox.feed_state
+           SET epoch = gen_random_uuid(), epoch_started_at = now(), database_identity = here,
+               committed_highwater = highest, evicted_highwater = lowest - 1,
+               attrs_dropped_records = dropped, attrs_dropped_at = CASE WHEN dropped > 0 THEN now() END;
+        RETURN NULL;
     END IF;
     RAISE EXCEPTION 'blackbox feed: record id % is at or below the committed highwater %: run blackbox.rotate_feed_epoch() if the database was restored or its sequence reset', lowest, committed;
 END $$;
@@ -131,10 +154,11 @@ BEGIN
         COALESCE(pg_sequence_last_value(pg_get_serial_sequence('blackbox.records', 'id')::regclass), 0),
         COALESCE((SELECT MAX(id) FROM blackbox.records), 0));
     UPDATE blackbox.feed_state
-       SET epoch = fresh, epoch_started_at = now(), committed_highwater = hw, evicted_highwater = hw;
+       SET epoch = fresh, epoch_started_at = now(), database_identity = blackbox.feed_identity(),
+           committed_highwater = hw, evicted_highwater = hw, attrs_dropped_records = 0, attrs_dropped_at = NULL;
     IF NOT FOUND THEN
-        INSERT INTO blackbox.feed_state (epoch, epoch_started_at, committed_highwater, evicted_highwater)
-        VALUES (fresh, now(), hw, hw);
+        INSERT INTO blackbox.feed_state (epoch, epoch_started_at, database_identity, committed_highwater, evicted_highwater)
+        VALUES (fresh, now(), blackbox.feed_identity(), hw, hw);
     END IF;
     RETURN fresh;
 END $$;

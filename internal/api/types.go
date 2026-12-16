@@ -93,6 +93,7 @@ type FeedStatus struct {
 	EpochStartedAt      time.Time  `json:"epoch_started_at"`
 	AttrsDroppedRecords int64      `json:"attrs_dropped_records"` // in this epoch
 	AttrsDroppedAt      *time.Time `json:"attrs_dropped_at"`      // the latest, or null
+	RestorePending      bool       `json:"restore_pending"`       // a restored database, until the next saved line starts a new epoch
 }
 
 // ErrorCountsAnswer is warn and error lines per project, per UTC hour or day (empty ones left out) and in all.
