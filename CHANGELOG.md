@@ -2,6 +2,27 @@
 
 All notable changes to Blackbox. Versions follow [semantic versioning](https://semver.org).
 
+## v0.0.3 (2026-12-16)
+
+The log feed: every stored line once, in the order it was saved, for services that process all of Blackbox's lines, with Wake as its first consumer. Collection also keeps going past lines Postgres can't store.
+
+### Added
+- **`GET /v1/log-feed`** returns every stored line once, in the order it was saved, with an opaque cursor, `has_more`, and a `coverage` object that says whether retention deleted lines before they were read. A page holds up to 1,000 lines and 4 MiB. Example answers for every case are in `internal/api/testdata/feed/v1/`.
+- **Feed epochs.** A cursor from before a database restore is refused with `409 epoch_mismatch` and one ahead of the database with `409 cursor_ahead`. A database restored from a dump answers `503 restore_pending` until its next saved line starts a new epoch. `SELECT blackbox.rotate_feed_epoch();` starts one by hand, and every restore ends with it.
+- **Scopes.** Each consumer's token carries scopes: `logs:read` for everything except the feed, `feed:read` for the feed, and `status:read` for `/v1/status` and `/v1/gaps` only.
+- **Wake can read the feed**, with its own token in `SHARED_BLACKBOX_WAKE_TOKEN` and the scopes `feed:read` and `status:read`. The API also starts without it, with that consumer off.
+- **`record_refused` gaps.** A line Postgres refuses to store even without its fields is left out and recorded as a gap with its container and time, and collection goes on.
+- **Feed records carry `attrs_dropped`**, true for a line stored without the fields Postgres refused. `/v1/status` reports `attrs_dropped_24h`, `records_refused_24h` and the feed's epoch, and the CLI's `status` shows them.
+
+### Changed
+- **Migration 00003** adds the feed's state and triggers on `blackbox.records` that keep saves in id order and record deletions, so v0.0.2 also runs correctly on the new schema. It needs Blackbox's roles to be able to run `pg_catalog.pg_control_system()`, as every role can by default; if they can't, it stops before changing anything and its error names the grant.
+- The compose file passes `SHARED_BLACKBOX_WAKE_TOKEN` to `blackbox-api`, so a deployment that fills variables from a secret store needs the key to exist.
+- Go 1.27.5, which fixes several standard-library vulnerabilities, and blackboxlog v0.1.1.
+
+### Fixed
+- **A batch Postgres refuses because of one line's fields** now keeps every other line's fields. Before, every line in the batch was stored without its fields.
+- **A line Postgres refuses even without its fields no longer stops collection.** Before, the collector retried its batch forever and saved nothing after it.
+
 ## v0.0.2 (2026-11-18)
 
 Error counts and repeated errors, for the CLI and for Vista, Spark's dashboard, which becomes the API's second consumer.
