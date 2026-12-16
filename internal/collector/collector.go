@@ -391,10 +391,14 @@ func (c *Collector) flush(ctx context.Context) {
 	defer cancel()
 	err := c.db.Save(saveCtx, c.pending, now)
 	if store.IsBadData(err) {
-		c.opts.Log.Warn("Postgres refused a line's fields: saving this batch without them", "err", err)
+		dropped := 0
 		for i := range c.pending.Records {
-			c.pending.Records[i].Attrs = nil
+			if c.pending.Records[i].Attrs != nil {
+				c.pending.Records[i].Attrs, c.pending.Records[i].AttrsDropped = nil, true
+				dropped++
+			}
 		}
+		c.opts.Log.Warn("Postgres refused a line's fields: saving this batch without them", "lines", dropped, "err", err)
 		err = c.db.Save(saveCtx, c.pending, now)
 	}
 	if err != nil {
