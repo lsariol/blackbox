@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/lsariol/blackboxlog v0.0.0
+	github.com/lsariol/blackboxlog v0.1.1
 	github.com/pressly/goose/v3 v3.28.0
 	golang.org/x/term v0.46.0
 )
