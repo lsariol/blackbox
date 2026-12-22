@@ -2,6 +2,13 @@
 
 All notable changes to Blackbox. Versions follow [semantic versioning](https://semver.org).
 
+## v0.0.5 (2026-12-22)
+
+Blackbox's containers now say that they're infrastructure.
+
+### Changed
+- **Every service has the label `com.mobasity.group: infrastructure`**, so a monitor that reads it, such as Sonar, counts a Blackbox container that's down as a problem with the server itself, not with one app. Collection, the API and the CLI are unchanged, and there's no migration or new setting.
+
 ## v0.0.4 (2026-12-16)
 
 The log feed's first consumer, Wake, is now called Tide.
