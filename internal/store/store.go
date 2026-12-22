@@ -57,8 +57,7 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
-// IsBadData reports a refused value, which would fail the same way if the write were retried:
-// a data exception (class 22), or one value over a limit such as an index's row size (54000).
+// IsBadData reports a value Postgres will always refuse: a data exception (class 22) or one over a limit (54000).
 func IsBadData(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {

@@ -144,8 +144,7 @@ type SaveReport struct {
 	Refused       int // lines Postgres refused even without fields: not stored, each recorded as a gap
 }
 
-// SaveIsolated saves a batch Save refused with bad data, leaving out only what Postgres refuses in single lines.
-// It's all or nothing like Save: any other error, or a refusal of every line, is returned with nothing saved.
+// SaveIsolated saves a batch without the values Postgres refuses; on any other error, or if it refuses every line, nothing is saved.
 func (s *Store) SaveIsolated(ctx context.Context, b Batch, now time.Time) (SaveReport, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -171,8 +170,7 @@ func (s *Store) SaveIsolated(ctx context.Context, b Batch, now time.Time) (SaveR
 	return rep, nil
 }
 
-// isolate inserts records in order, halving a refused part until each refused line is alone.
-// A lone line is retried without its fields, then left out as a gap if a plain line still goes in.
+// isolate inserts records in order, halving refused parts down to single lines, which lose their fields or become a gap.
 func isolate(ctx context.Context, tx pgx.Tx, records []Record, now time.Time, rep *SaveReport) error {
 	if len(records) == 0 {
 		return nil
